@@ -257,12 +257,14 @@ class CryptoScanner(private val context: Context) {
                 setPadding(dp(12), dp(11), dp(12), dp(11))
                 background = rounded(Color.rgb(20, 29, 59), 12)
             }
-            val signalText = if (buyAllowed) "АВТОПОКУПКА: оценка 83+"
+            val futuresCandidate = coin.optBoolean("paper_only", false)
+            val signalText = if (futuresCandidate) "КАНДИДАТ FUTURES LONG"
+                else if (buyAllowed) "АВТОПОКУПКА: оценка 83+"
                 else if (early) "EARLY BUY — наблюдение" else "WATCH — наблюдение"
             card.addView(label("$coinName ($shortSymbol)  •  $exchange", 16f, dark, true))
             card.addView(label(
-                "Оценка: $score/100   |   Сигнал: $signalText",
-                13f, if (buyAllowed) Color.rgb(20, 145, 90) else muted, true
+                if (futuresCandidate) signalText else "Оценка: $score/100   |   Сигнал: $signalText",
+                13f, if (buyAllowed || futuresCandidate) Color.rgb(20, 145, 90) else muted, true
             ))
             if (!coin.optBoolean("paper_only", false)) {
                 card.addView(label(
