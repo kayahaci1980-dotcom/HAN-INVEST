@@ -22,9 +22,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Existing Spot workers remain unchanged.
-    start_paper_worker()
-    start_analysis_worker()
+    # Legacy Spot workers are opt-in on this Futures-only test branch.
+    spot_workers_enabled = os.getenv(
+        "SPOT_PAPER_WORKERS_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes"}
+    if spot_workers_enabled:
+        start_paper_worker()
+        start_analysis_worker()
+
     futures_worker_task = None
     futures_worker_enabled = os.getenv(
         "FUTURES_PAPER_WORKER_ENABLED", "false"
@@ -43,8 +48,9 @@ async def lifespan(app: FastAPI):
                 await futures_worker_task
             except asyncio.CancelledError:
                 pass
-        await stop_analysis_worker()
-        await stop_paper_worker()
+        if spot_workers_enabled:
+            await stop_analysis_worker()
+            await stop_paper_worker()
 
 
 app = FastAPI(
