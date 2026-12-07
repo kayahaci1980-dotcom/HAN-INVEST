@@ -49,6 +49,50 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertFalse(plan.accepted)
         self.assertIn("maintenance margin", plan.reason)
 
+
+    def test_bybit_isolated_long_liquidation_formula_includes_extra_margin(self):
+        from app.futures_paper import calculate_isolated_long_liquidation_price
+
+        price = calculate_isolated_long_liquidation_price(
+            entry_price=40_000.0,
+            quantity=1.0,
+            leverage=50,
+            maintenance_margin_rate=0.005,
+            mm_deduction=0.0,
+            extra_margin_usdt=3_000.0,
+        )
+        self.assertAlmostEqual(price, 36_380.25, places=2)
+
+    def test_live_risk_tier_limits_leverage_and_uses_mm_deduction(self):
+        plan = build_risk_plan(
+            entry_price=100.0,
+            stop_price=98.0,
+            atr=1.0,
+            risk_tiers=[
+                {
+                    "id": 1,
+                    "risk_limit_value": 1_000.0,
+                    "maintenance_margin_rate": 0.01,
+                    "max_leverage": 5.0,
+                    "mm_deduction": 0.0,
+                },
+                {
+                    "id": 2,
+                    "risk_limit_value": 5_000.0,
+                    "maintenance_margin_rate": 0.02,
+                    "max_leverage": 3.0,
+                    "mm_deduction": 10.0,
+                },
+            ],
+        )
+        self.assertTrue(plan.accepted, plan.reason)
+        self.assertEqual(plan.risk_tier_id, 2)
+        self.assertEqual(plan.leverage, 3)
+        self.assertEqual(plan.maintenance_margin_rate, 0.02)
+        self.assertEqual(plan.maintenance_margin_deduction_usdt, 10.0)
+        self.assertEqual(plan.liquidation_check, "BYBIT_RISK_TIER_FORMULA")
+        self.assertLess(plan.estimated_liquidation_price, 97.5)
+
     def test_stop_outside_two_to_ten_percent_is_rejected(self):
         too_tight = build_risk_plan(
             entry_price=100.0, stop_price=99.0, atr=0.5,
