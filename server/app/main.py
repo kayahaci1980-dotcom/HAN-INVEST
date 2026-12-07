@@ -16,16 +16,33 @@ from app.paper_trading import router as paper_router, start_paper_worker, stop_p
 from app.analysis_worker import router as analysis_router, start_analysis_worker, stop_analysis_worker
 from app.market_breadth import router as market_breadth_router
 from app.ai_advisor import router as ai_advisor_router
+from app.futures_paper import router as futures_paper_router
+from app.futures_market import router as futures_market_router
 from fastapi.middleware.cors import CORSMiddleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Run virtual trading on the server, independently of the Android app.
+    # Existing Spot workers remain unchanged.
     start_paper_worker()
     start_analysis_worker()
+    futures_worker_task = None
+    futures_worker_enabled = os.getenv(
+        "FUTURES_PAPER_WORKER_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes"}
+    if futures_worker_enabled:
+        from app.futures_paper_worker import futures_paper_worker
+        futures_worker_task = asyncio.create_task(
+            futures_paper_worker(), name="futures-paper-worker"
+        )
     try:
         yield
     finally:
+        if futures_worker_task is not None:
+            futures_worker_task.cancel()
+            try:
+                await futures_worker_task
+            except asyncio.CancelledError:
+                pass
         await stop_analysis_worker()
         await stop_paper_worker()
 
@@ -43,6 +60,8 @@ app.include_router(paper_router)
 app.include_router(analysis_router)
 app.include_router(market_breadth_router)
 app.include_router(ai_advisor_router)
+app.include_router(futures_paper_router)
+app.include_router(futures_market_router)
 
 app.add_middleware(
     CORSMiddleware,
