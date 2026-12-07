@@ -9,7 +9,7 @@ def make_candles(*, hot_last_five=True, prior_hot_hours=0, price_change=5.0):
     for i in range(200):
         close = 100.0
         turnover = 10_000.0
-        if prior_hot_hours and 140 <= i < 140 + prior_hot_hours:
+        if prior_hot_hours and 150 <= i < 150 + prior_hot_hours:
             turnover = 30_000.0
         if hot_last_five and 194 <= i <= 198:
             turnover = 60_000.0
