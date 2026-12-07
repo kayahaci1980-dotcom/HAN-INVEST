@@ -821,13 +821,12 @@ class CryptoScanner(private val context: Context) {
                         setOnClickListener { refresh.performClick() }
                     }
                     val stopButton = Button(context).apply {
-                        text = if (enabled) "Экстренный стоп" else "Запустить авто"
+                        text = if (enabled) "Остановить авто" else "Авто — проверка APK"
                         textSize = 10f
-                        buttonStyle(this, if (enabled) Color.rgb(195, 25, 48) else Color.rgb(20, 145, 90))
+                        buttonStyle(this, if (enabled) Color.rgb(195, 25, 48) else muted)
                         layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-                        isEnabled = remote != null && !serverPaperLoading &&
-                            (enabled || remote.optBoolean("storage_persistent_configured", false))
-                        setOnClickListener { togglePaperServer(!enabled) }
+                        // Server control remains locked until a protected control endpoint is implemented.
+                        isEnabled = false
                     }
                     controls.addView(scanButton)
                     controls.addView(stopButton)
