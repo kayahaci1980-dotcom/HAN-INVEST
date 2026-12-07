@@ -189,11 +189,15 @@ async def futures_paper_worker() -> None:
             last_scan = 0.0
             while True:
                 cycle_started = time.monotonic()
-                try:
-                    if cycle_started - last_scan >= SCAN_INTERVAL_SECONDS:
-                        # Refresh candidate discovery only. No position is opened here.
+                if cycle_started - last_scan >= SCAN_INTERVAL_SECONDS:
+                    # Refresh candidate discovery only. No position is opened here.
+                    # A scanner outage must not prevent stop/target monitoring.
+                    last_scan = cycle_started
+                    try:
                         await scan_futures_paper(limit=500)
-                        last_scan = cycle_started
+                    except Exception:
+                        logger.exception("Futures PAPER candidate scan failed")
+                try:
                     result = await monitor_once(pool, client)
                     logger.info("Futures PAPER monitor: %s", result)
                 except asyncio.CancelledError:
