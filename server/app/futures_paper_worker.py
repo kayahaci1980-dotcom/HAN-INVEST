@@ -1,0 +1,398 @@
+"""Background monitor and opt-in auto-entry for isolated Bybit Futures PAPER.
+
+This worker only records virtual positions in Supabase. It never submits exchange
+orders. Both FUTURES_PAPER_WORKER_ENABLED and the DB account enabled flag must
+be true before any automatic PAPER entry or position monitoring occurs.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
+from typing import Any
+from uuid import UUID
+
+import asyncpg
+import httpx
+
+from app.futures_market import scan_futures_paper
+from app.futures_paper import (
+    build_risk_plan,
+    calculate_isolated_long_liquidation_price,
+    calculate_long_stop_from_hourly_candles,
+    fetch_bybit_risk_tiers,
+)
+from app.futures_paper_ledger import evaluate_long_exit
+
+logger = logging.getLogger("han_invest.futures_paper_worker")
+BYBIT_BASE = "https://api.bybit.com"
+MONITOR_INTERVAL_SECONDS = 30
+SCAN_INTERVAL_SECONDS = 900
+FEE_RATE_PER_SIDE = Decimal("0.00055")
+COOLDOWN_HOURS = 12
+
+
+def _database_url() -> str:
+    value = os.getenv("DATABASE_URL", "").strip()
+    if value.startswith("postgres://"):
+        return "postgresql://" + value[len("postgres://"):]
+    return value
+
+
+async def _bybit_json(
+    client: httpx.AsyncClient, path: str, params: dict[str, str]
+) -> dict[str, Any]:
+    response = await client.get(f"{BYBIT_BASE}{path}", params=params)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("retCode") != 0:
+        raise ValueError("Bybit returned an invalid response")
+    return payload.get("result") or {}
+
+
+async def _funding_for_position(
+    pool: asyncpg.Pool,
+    client: httpx.AsyncClient,
+    position: asyncpg.Record,
+    mark_price: Decimal,
+) -> None:
+    last_ts = await pool.fetchval(
+        """select coalesce(max(funding_time_ms), 0)
+           from public.futures_paper_funding_events where position_id = $1""",
+        position["id"],
+    )
+    opened_ms = int(position["opened_at"].timestamp() * 1000)
+    start_ms = max(opened_ms, int(last_ts or 0) + 1)
+    end_ms = int(time.time() * 1000)
+    if start_ms >= end_ms:
+        return
+
+    history = await _bybit_json(
+        client,
+        "/v5/market/funding/history",
+        {
+            "category": "linear",
+            "symbol": position["symbol"],
+            "startTime": str(start_ms),
+            "endTime": str(end_ms),
+            "limit": "200",
+        },
+    )
+    events = sorted(
+        history.get("list") or [],
+        key=lambda item: int(item.get("fundingRateTimestamp") or 0),
+    )
+    for event in events:
+        timestamp = int(event.get("fundingRateTimestamp") or 0)
+        if timestamp <= int(last_ts or 0):
+            continue
+        candle_result = await _bybit_json(
+            client,
+            "/v5/market/mark-price-kline",
+            {
+                "category": "linear",
+                "symbol": position["symbol"],
+                "interval": "1",
+                "start": str(timestamp),
+                "end": str(timestamp + 60_000),
+                "limit": "1",
+            },
+        )
+        candles = candle_result.get("list") or []
+        if not candles:
+            logger.warning("Funding mark candle unavailable for %s at %s",
+                           position["symbol"], timestamp)
+            continue
+        settlement_mark = Decimal(str(candles[0][4]))
+        rate = Decimal(str(event["fundingRate"]))
+        await pool.fetchval(
+            "select public.futures_paper_apply_funding($1, $2, $3, $4)",
+            position["id"], timestamp, rate, settlement_mark,
+        )
+
+
+def _floor_to_step(value: Decimal, step: Decimal) -> Decimal:
+    if step <= 0:
+        raise ValueError("Bybit quantity step is invalid")
+    return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+async def open_candidates_once(
+    pool: asyncpg.Pool,
+    client: httpx.AsyncClient,
+    scan_result: dict[str, Any] | None = None,
+) -> dict[str, int]:
+    """Open eligible virtual LONGs after live stop, tier, cooldown and risk checks."""
+    account = await pool.fetchrow(
+        """select enabled, initial_balance_usdt, cash_balance_usdt
+           from public.futures_paper_account where id = 1"""
+    )
+    if not account or not account["enabled"]:
+        return {"enabled": 0, "candidates": 0, "opened": 0}
+
+    scan = scan_result if scan_result is not None else await scan_futures_paper(limit=500)
+    candidates = scan.get("candidates") or []
+    if not candidates:
+        return {"enabled": 1, "candidates": 0, "opened": 0}
+
+    instruments, tickers = await asyncio.gather(
+        _bybit_json(client, "/v5/market/instruments-info",
+                    {"category": "linear", "limit": "1000"}),
+        _bybit_json(client, "/v5/market/tickers", {"category": "linear"}),
+    )
+    specs = {
+        item.get("symbol"): item
+        for item in instruments.get("list") or []
+        if item.get("status") == "Trading"
+        and item.get("settleCoin") == "USDT"
+        and item.get("contractType") == "LinearPerpetual"
+    }
+    marks: dict[str, Decimal] = {}
+    for item in tickers.get("list") or []:
+        try:
+            mark = Decimal(str(item.get("markPrice") or "0"))
+            if mark > 0:
+                marks[item["symbol"]] = mark
+        except (KeyError, ArithmeticError, ValueError):
+            continue
+
+    opened = 0
+    for candidate in candidates:
+        if opened >= 20:
+            break
+        symbol = str(candidate.get("symbol") or "").upper()
+        spec = specs.get(symbol)
+        mark = marks.get(symbol)
+        if not spec or mark is None:
+            continue
+
+        # The written rule blocks a symbol after any trade in the previous 12h.
+        recent_trade = await pool.fetchval(
+            """select exists(
+                 select 1 from public.futures_paper_trades
+                 where exchange = 'BYBIT' and symbol = $1
+                   and created_at > now() - ($2::text || ' hours')::interval
+               )""",
+            symbol, COOLDOWN_HOURS,
+        )
+        if recent_trade:
+            continue
+
+        try:
+            kline = await _bybit_json(
+                client, "/v5/market/kline",
+                {"category": "linear", "symbol": symbol, "interval": "60", "limit": "40"},
+            )
+            stop_price, atr14 = calculate_long_stop_from_hourly_candles(
+                kline.get("list") or [], float(mark)
+            )
+            tiers = await fetch_bybit_risk_tiers(symbol)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            logger.info("Skip %s: market/risk inputs unavailable: %s", symbol, exc)
+            continue
+
+        portfolio = await pool.fetchrow(
+            """select count(*) as open_count,
+                      coalesce(sum(planned_risk_usdt), 0) as open_risk,
+                      coalesce(sum(margin_usdt), 0) as open_margin
+               from public.futures_paper_positions where status = 'OPEN'"""
+        )
+        plan = build_risk_plan(
+            entry_price=float(mark),
+            stop_price=stop_price,
+            atr=atr14,
+            deposit_usdt=float(account["initial_balance_usdt"]),
+            open_risk_usdt=float(portfolio["open_risk"]),
+            open_margin_usdt=float(portfolio["open_margin"]),
+            open_positions=int(portfolio["open_count"]),
+            risk_tiers=tiers,
+        )
+        if not plan.accepted or plan.liquidation_check != "BYBIT_RISK_TIER_FORMULA":
+            logger.info("Skip %s: risk plan rejected: %s", symbol, plan.reason)
+            continue
+
+        lot = spec.get("lotSizeFilter") or {}
+        price_filter = spec.get("priceFilter") or {}
+        try:
+            qty_step = Decimal(str(lot["qtyStep"]))
+            min_qty = Decimal(str(lot.get("minOrderQty") or "0"))
+            min_notional = Decimal(str(lot.get("minNotionalValue") or "0"))
+            tick_size = Decimal(str(price_filter.get("tickSize") or "0"))
+            entry = Decimal(str(mark))
+            stop = Decimal(str(plan.stop_price))
+            target = Decimal(str(plan.take_profit_price))
+            quantity = _floor_to_step(Decimal(str(plan.notional_usdt)) / entry, qty_step)
+            if tick_size > 0:
+                stop = (stop / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
+                target = (target / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
+        except (KeyError, ArithmeticError, ValueError):
+            continue
+        notional = quantity * entry
+        if quantity < min_qty or notional < min_notional or quantity <= 0:
+            continue
+        margin = notional / Decimal(plan.leverage)
+        entry_fee = notional * FEE_RATE_PER_SIDE
+        exit_fee_at_stop = quantity * stop * FEE_RATE_PER_SIDE
+        slippage_reserve = notional * Decimal("0.001")
+        actual_risk = quantity * (entry - stop) + entry_fee + exit_fee_at_stop + slippage_reserve
+        if margin > Decimal("500") or actual_risk > Decimal("100"):
+            continue
+        if float(stop) >= float(entry) or float(target) <= float(entry):
+            continue
+
+        tier = next((item for item in tiers if int(item["id"]) == plan.risk_tier_id), None)
+        if not tier:
+            continue
+        try:
+            liquidation = calculate_isolated_long_liquidation_price(
+                entry_price=float(entry),
+                quantity=float(quantity),
+                leverage=plan.leverage,
+                maintenance_margin_rate=float(tier["maintenance_margin_rate"]),
+                mm_deduction=float(tier["mm_deduction"]),
+                fee_rate_per_side=float(FEE_RATE_PER_SIDE),
+            )
+        except ValueError:
+            continue
+        if liquidation >= float(stop) - 0.5 * atr14:
+            logger.info("Skip %s: liquidation buffer check failed", symbol)
+            continue
+
+        if float(account["cash_balance_usdt"]) < float(margin + entry_fee):
+            logger.info("Skip %s: insufficient PAPER cash", symbol)
+            continue
+
+        try:
+            position_id = await pool.fetchval(
+                """select public.futures_paper_open_position(
+                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                )""",
+                symbol, quantity, entry, stop, target, plan.leverage, notional,
+                margin, actual_risk, Decimal(str(tier["maintenance_margin_rate"])),
+                Decimal(str(liquidation)), slippage_reserve,
+            )
+        except asyncpg.PostgresError as exc:
+            logger.info("PAPER entry rejected by atomic ledger for %s: %s", symbol, exc)
+            continue
+        opened += 1
+        logger.info(
+            "Opened Futures PAPER LONG %s id=%s entry=%s stop=%s target=%s "
+            "qty=%s leverage=%sx risk=%s",
+            symbol, position_id, entry, stop, target, quantity, plan.leverage, actual_risk,
+        )
+        account = await pool.fetchrow(
+            """select enabled, initial_balance_usdt, cash_balance_usdt
+               from public.futures_paper_account where id = 1"""
+        )
+    return {"enabled": 1, "candidates": len(candidates), "opened": opened}
+
+
+async def monitor_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> dict[str, int]:
+    account = await pool.fetchrow(
+        "select enabled from public.futures_paper_account where id = 1"
+    )
+    if not account or not account["enabled"]:
+        return {"enabled": 0, "monitored": 0, "closed": 0}
+
+    positions = await pool.fetch(
+        """select id, symbol, quantity, entry_price, mark_price, stop_loss,
+                  take_profit, opened_at
+           from public.futures_paper_positions
+           where status = 'OPEN' order by opened_at"""
+    )
+    if not positions:
+        return {"enabled": 1, "monitored": 0, "closed": 0}
+
+    tickers = await _bybit_json(client, "/v5/market/tickers", {"category": "linear"})
+    prices: dict[str, Decimal] = {}
+    for item in tickers.get("list") or []:
+        try:
+            mark = Decimal(str(item.get("markPrice") or "0"))
+            if mark > 0:
+                prices[item["symbol"]] = mark
+        except (KeyError, ValueError, ArithmeticError):
+            continue
+
+    monitored = 0
+    closed = 0
+    for position in positions:
+        mark_price = prices.get(position["symbol"])
+        if mark_price is None:
+            logger.warning("No Bybit mark price for open paper position %s",
+                           position["symbol"])
+            continue
+        monitored += 1
+        await pool.fetchval(
+            "select public.futures_paper_mark_position($1, $2)",
+            position["id"], mark_price,
+        )
+        try:
+            await _funding_for_position(pool, client, position, mark_price)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, asyncpg.PostgresError):
+            logger.exception("Funding sync failed for %s", position["symbol"])
+
+        decision = evaluate_long_exit(
+            mark_price=float(mark_price),
+            stop_loss=float(position["stop_loss"]),
+            take_profit=float(position["take_profit"]),
+        )
+        if decision.should_close:
+            await pool.fetchval(
+                "select public.futures_paper_close_position($1, $2, $3)",
+                position["id"], mark_price, decision.close_reason,
+            )
+            closed += 1
+            logger.info("Closed PAPER %s at %s: %s",
+                        position["symbol"], mark_price, decision.close_reason)
+    return {"enabled": 1, "monitored": monitored, "closed": closed}
+
+
+async def futures_paper_worker() -> None:
+    database_url = _database_url()
+    if not database_url:
+        logger.warning("Futures PAPER worker not started: DATABASE_URL is missing")
+        return
+
+    ssl: Any = "require" if ".supabase.co" in database_url else None
+    pool: asyncpg.Pool | None = None
+    try:
+        pool = await asyncpg.create_pool(
+            database_url, min_size=1, max_size=4, command_timeout=15, ssl=ssl
+        )
+        logger.info("Futures PAPER worker connected; account remains DB-controlled")
+        async with httpx.AsyncClient(
+            timeout=25.0,
+            headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"},
+        ) as client:
+            last_scan = 0.0
+            while True:
+                cycle_started = time.monotonic()
+                if cycle_started - last_scan >= SCAN_INTERVAL_SECONDS:
+                    last_scan = cycle_started
+                    try:
+                        scan_result = await scan_futures_paper(limit=500)
+                        result = await open_candidates_once(pool, client, scan_result)
+                        logger.info("Futures PAPER auto-entry: %s", result)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("Futures PAPER scan/entry cycle failed")
+                try:
+                    result = await monitor_once(pool, client)
+                    logger.info("Futures PAPER monitor: %s", result)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Futures PAPER monitor cycle failed")
+                elapsed = time.monotonic() - cycle_started
+                await asyncio.sleep(max(1.0, MONITOR_INTERVAL_SECONDS - elapsed))
+    except asyncio.CancelledError:
+        raise
+    except (asyncpg.PostgresError, OSError, ValueError):
+        logger.exception("Futures PAPER worker could not start")
+    finally:
+        if pool is not None:
+            await pool.close()
