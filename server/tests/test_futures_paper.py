@@ -177,5 +177,28 @@ class FuturesPaperRiskTests(unittest.TestCase):
             )
 
 
+    def test_500_usdt_is_margin_allocation_not_trade_loss(self):
+        tight_stop = build_risk_plan(
+            entry_price=100.0,
+            stop_price=98.0,
+            atr=1.0,
+            maintenance_margin_rate=0.005,
+        )
+        self.assertTrue(tight_stop.accepted, tight_stop.reason)
+        self.assertAlmostEqual(tight_stop.margin_usdt, 500.0, places=6)
+        self.assertLessEqual(tight_stop.estimated_loss_at_stop_usdt, 100.0)
+
+    def test_margin_can_be_reduced_below_500_to_keep_risk_at_100(self):
+        wide_stop = build_risk_plan(
+            entry_price=100.0,
+            stop_price=90.0,
+            atr=2.0,
+            maintenance_margin_rate=0.005,
+        )
+        self.assertTrue(wide_stop.accepted, wide_stop.reason)
+        self.assertLess(wide_stop.margin_usdt, 500.0)
+        self.assertLessEqual(wide_stop.estimated_loss_at_stop_usdt, 100.0)
+
+
 if __name__ == "__main__":
     unittest.main()
