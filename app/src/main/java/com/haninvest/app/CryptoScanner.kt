@@ -137,6 +137,10 @@ class CryptoScanner(private val context: Context) {
         var serverPaperState: JSONObject? = null
         var serverPaperError: String? = null
         var serverPaperLoading = false
+        var futuresPaperState: JSONObject? = null
+        var futuresPaperError: String? = null
+        var futuresPaperLoading = false
+        lateinit var refreshFuturesPaper: () -> Unit
         lateinit var refreshPaperServer: () -> Unit
         lateinit var togglePaperServer: (Boolean) -> Unit
         fun savePaper() {
@@ -222,6 +226,7 @@ class CryptoScanner(private val context: Context) {
                     selectedTab = key
                     render()
                     if (key == "PAPER" || key == "HISTORY") refreshPaperServer()
+                    if (key == "PAPER") refreshFuturesPaper()
                     if (key == "MARKET") refreshLiveMarket()
                 }
             }
@@ -490,6 +495,90 @@ class CryptoScanner(private val context: Context) {
                 val reloadHistory = Button(context).apply { text = "Обновить историю"; buttonStyle(this, blue); setOnClickListener { refreshPaperServer() } }
                 content.addView(reloadHistory)
             } else if (selectedTab == "PAPER") {
+                content.addView(label("FUTURES PAPER • BYBIT USDT PERPETUAL", 15f, purple, true))
+                val futures = futuresPaperState
+                if (futures == null) {
+                    content.addView(label(
+                        futuresPaperError ?: "Загружаем состояние отдельного фьючерсного PAPER-счёта...",
+                        12f, if (futuresPaperError == null) muted else Color.RED
+                    ))
+                } else {
+                    val account = futures.optJSONObject("account") ?: JSONObject()
+                    val policy = futures.optJSONObject("risk_policy") ?: JSONObject()
+                    val futuresEnabled = futures.optBoolean("enabled", false)
+                    val workerConfigured = futures.optBoolean("worker_configured", false)
+                    content.addView(label(
+                        if (futuresEnabled && workerConfigured) "Состояние: PAPER включён; серверный worker настроен"
+                        else if (futuresEnabled) "Состояние: счёт включён, но серверный worker не настроен"
+                        else "Состояние: Futures PAPER остановлен — виртуальные сделки не открываются",
+                        12f, if (futuresEnabled && workerConfigured) Color.rgb(20, 190, 115) else muted, true
+                    ))
+                    content.addView(label(
+                        "Баланс: " + formatNumber(account.optDouble("equity_usdt"), 2) +
+                            " USDT • Начальный депозит: " +
+                            formatNumber(account.optDouble("initial_balance_usdt"), 2) + " USDT",
+                        14f, dark, true
+                    ))
+                    content.addView(label(
+                        "Свободные средства: " + formatNumber(account.optDouble("cash_balance_usdt"), 2) +
+                            " • Маржа: " + formatNumber(account.optDouble("open_margin_usdt"), 2) + " USDT",
+                        12f, dark
+                    ))
+                    val realized = account.optDouble("realized_pnl_usdt")
+                    val unrealized = account.optDouble("unrealized_pnl_usdt")
+                    content.addView(label(
+                        "Реализованный P/L: " + formatNumber(realized, 2) +
+                            " • Текущий P/L: " + formatNumber(unrealized, 2) + " USDT",
+                        12f, if (realized + unrealized >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true
+                    ))
+                    content.addView(label(
+                        "Риск открытых позиций: " + formatNumber(account.optDouble("open_risk_usdt"), 2) +
+                            " / " + formatNumber(policy.optDouble("max_portfolio_risk_usdt", 500.0), 0) +
+                            " USDT • Открыто позиций: " +
+                            (futures.optJSONArray("open_positions")?.length() ?: 0) +
+                            " / " + policy.optInt("max_positions", 20),
+                        12f, muted
+                    ))
+                    content.addView(label(
+                        "Правила: маржа до 500 USDT на позицию; риск убытка до 100 USDT на позицию; общий риск портфеля до 500 USDT; плечо до 5x. Только LONG.",
+                        11f, muted
+                    ))
+                    content.addView(label(
+                        "Реальные ордера: " + if (futures.optBoolean("real_orders_enabled", false)) "РАЗРЕШЕНЫ" else "ОТКЛЮЧЕНЫ",
+                        11f, Color.rgb(20, 190, 115), true
+                    ))
+                    val positions = futures.optJSONArray("open_positions") ?: JSONArray()
+                    if (positions.length() == 0) content.addView(label("Открытых Futures PAPER позиций нет.", 12f, muted))
+                    for (i in 0 until positions.length()) {
+                        val p = positions.optJSONObject(i) ?: continue
+                        content.addView(label(
+                            p.optString("symbol") + " • LONG • " +
+                                formatNumber(p.optDouble("leverage").toDouble(), 0) + "x",
+                            13f, dark, true
+                        ))
+                        content.addView(label(
+                            "Вход: " + formatNumber(p.optDouble("entry_price"), 8) +
+                                " • Mark: " + formatNumber(p.optDouble("mark_price"), 8) +
+                                " • SL: " + formatNumber(p.optDouble("stop_loss"), 8) +
+                                " • TP: " + formatNumber(p.optDouble("take_profit"), 8),
+                            11f, muted
+                        ))
+                        content.addView(label(
+                            "Маржа: " + formatNumber(p.optDouble("margin_usdt"), 2) +
+                                " USDT • Риск: " + formatNumber(p.optDouble("planned_risk_usdt"), 2) +
+                                " USDT • P/L: " + formatNumber(p.optDouble("unrealized_pnl_usdt"), 2) + " USDT",
+                            11f, dark
+                        ))
+                    }
+                }
+                val refreshFutures = Button(context).apply {
+                    text = if (futuresPaperLoading) "Обновление Futures PAPER..." else "Обновить Futures PAPER"
+                    isEnabled = !futuresPaperLoading
+                    buttonStyle(this, purple)
+                    setOnClickListener { refreshFuturesPaper() }
+                }
+                content.addView(refreshFutures)
+                content.addView(label("SPOT PAPER", 14f, dark, true))
                 content.addView(label("ПРАВИЛА АВТОМАТИЧЕСКОЙ ТОРГОВЛИ", 13f, dark, true))
                 content.addView(label(
                     "Покупка: оценка 83+ без ожидания BUY.\\n" +
@@ -1140,6 +1229,43 @@ class CryptoScanner(private val context: Context) {
             }
         }
 
+        refreshFuturesPaper = {
+            if (!futuresPaperLoading) {
+                futuresPaperLoading = true
+                futuresPaperError = null
+                render()
+                Thread {
+                    var state: JSONObject? = null
+                    var error: String? = null
+                    try {
+                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/futures/paper/state")
+                            .openConnection() as HttpURLConnection
+                        try {
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 15000
+                            connection.readTimeout = 25000
+                            connection.setRequestProperty("Accept", "application/json")
+                            val code = connection.responseCode
+                            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                            if (code !in 200..299) throw Exception("HTTP $code: $raw")
+                            state = JSONObject(raw)
+                        } finally {
+                            connection.disconnect()
+                        }
+                    } catch (e: Exception) {
+                        error = e.message ?: "Ошибка соединения с Futures PAPER API"
+                    }
+                    Handler(Looper.getMainLooper()).post {
+                        futuresPaperState = state
+                        futuresPaperError = error
+                        futuresPaperLoading = false
+                        render()
+                    }
+                }.start()
+            }
+        }
+
         togglePaperServer = { enable ->
             if (!serverPaperLoading) {
                 serverPaperLoading = true
@@ -1218,6 +1344,7 @@ class CryptoScanner(private val context: Context) {
                 if (selectedTab == "HOME" || selectedTab == "PAPER" || selectedTab == "HISTORY") {
                     refreshPaperServer()
                 }
+                if (selectedTab == "PAPER") refreshFuturesPaper()
                 handler.postDelayed(this, 60L * 1000L)
             }
         }
@@ -1232,6 +1359,7 @@ class CryptoScanner(private val context: Context) {
         })
         loadAll()
         refreshPaperServer()
+        refreshFuturesPaper()
         return section
     }
 }
