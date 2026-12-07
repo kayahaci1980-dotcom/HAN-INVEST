@@ -98,7 +98,7 @@ class CryptoScanner(private val context: Context) {
         panel.addView(capitalInput)
         panel.addView(riskInput)
         panel.addView(label(
-            "По умолчанию риск 1% капитала. Только Spot, без кредитного плеча.",
+            "Фьючерсный PAPER: LONG, риск рассчитывается сервером с учётом плеча и ликвидации.",
             12f, muted
         ))
 
@@ -131,6 +131,7 @@ class CryptoScanner(private val context: Context) {
         var selectedTab = "HOME"
         lateinit var render: () -> Unit
         val paperPrefs = context.getSharedPreferences("han_invest_paper", Context.MODE_PRIVATE)
+        paperPrefs.edit().clear().apply()
         var paperCash = paperPrefs.getFloat("cash_usdt", 1000f).toDouble()
         var paperPositions = try { JSONObject(paperPrefs.getString("positions", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         var paperHistory = try { JSONArray(paperPrefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
@@ -263,10 +264,28 @@ class CryptoScanner(private val context: Context) {
                 "Оценка: $score/100   |   Сигнал: $signalText",
                 13f, if (buyAllowed) Color.rgb(20, 145, 90) else muted, true
             ))
-            card.addView(label(
-                "LONG: $longScore/100   |   SHORT: $shortScore/100",
-                12f, muted, true
-            ))
+            if (!coin.optBoolean("paper_only", false)) {
+                card.addView(label(
+                    "LONG: $longScore/100",
+                    12f, muted, true
+                ))
+            } else {
+                val volume = coin.optJSONObject("volume_analysis") ?: JSONObject()
+                card.addView(label(
+                    "КАНДИДАТ BYBIT FUTURES • LONG • PAPER",
+                    12f, Color.rgb(20, 190, 115), true
+                ))
+                card.addView(label(
+                    "Оборот 24 ч.: " + formatNumber(coin.optDouble("turnover_24h_usdt"), 0) +
+                        " USDT • Средний объём за 5 ч.: " + volume.optString("five_hour_average_multiple", "—") + "x",
+                    12f, muted
+                ))
+                card.addView(label(
+                    "Изменение цены за 5 ч.: " + volume.optString("growth_window_price_change_pct", "—") +
+                        "% • Объём за 5 ч.: " + formatNumber(volume.optDouble("growth_window_turnover_usdt"), 0) + " USDT",
+                    11f, muted
+                ))
+            }
             val change1h = coin.optString("change_1h_pct", "—")
             val rsi = coin.optString("rsi_14", coin.optString("rsi", "—"))
             val atrValue = coin.optString("atr_14", coin.optString("atr", "—"))
@@ -352,56 +371,7 @@ class CryptoScanner(private val context: Context) {
                 }
             }
             card.addView(detailsButton)
-            if (selectedTab == "ANALYSIS") {
-                val manualBuyButton = Button(context).apply {
-                    text = "Купить вручную • Bybit Spot"
-                    textSize = 12f
-                    buttonStyle(this, Color.rgb(20, 145, 90))
-                    setOnClickListener {
-                        isEnabled = false
-                        text = "Покупка..."
-                        Thread {
-                            var response: JSONObject? = null
-                            var error: String? = null
-                            try {
-                                val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/buy").openConnection() as HttpURLConnection
-                                try {
-                                    connection.requestMethod = "POST"
-                                    connection.connectTimeout = 15000
-                                    connection.readTimeout = 30000
-                                    connection.doOutput = true
-                                    connection.setRequestProperty("Content-Type", "application/json")
-                                    connection.setRequestProperty("Accept", "application/json")
-                                    val body = JSONObject().put("exchange", "Bybit").put("symbol", symbol).toString()
-                                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                                    val code = connection.responseCode
-                                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                                    val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
-                                    if (code !in 200..299) throw Exception("HTTP $code: $raw")
-                                    response = JSONObject(raw)
-                                } finally {
-                                    connection.disconnect()
-                                }
-                            } catch (e: Exception) {
-                                error = e.message ?: "Ошибка ручной покупки"
-                            }
-                            Handler(Looper.getMainLooper()).post {
-                                if (response != null) {
-                                    serverPaperState = response
-                                    serverPaperError = null
-                                    status.text = "Ручная виртуальная покупка $symbol через Bybit Spot выполнена."
-                                } else {
-                                    status.text = "Покупка не выполнена: " + (error ?: "неизвестная ошибка")
-                                }
-                                render()
-                            }
-                        }.start()
-                    }
-                }
-                card.addView(manualBuyButton)
-            }
-            card.addView(label(
-                "MA20: ${coin.optString("ma20", "—")}   |   MA50: ${coin.optString("ma50", "—")}   |   ATR(14): ${coin.optString("atr_14_1d", coin.optString("atr_14", "—"))}",
+ ${coin.optString("ma20", "—")}   |   MA50: ${coin.optString("ma50", "—")}   |   ATR(14): ${coin.optString("atr_14_1d", coin.optString("atr_14", "—"))}",
                 11f, muted
             ))
             card.addView(label(
@@ -563,47 +533,6 @@ class CryptoScanner(private val context: Context) {
                                 formatNumber(estimatedPnl, 3) + " USDT (оценка до закрытия)",
                             12f, if (estimatedPnl >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true
                         ))
-                        val manualSell = Button(context).apply {
-                            text = if (side == "SHORT") "Закрыть виртуальный SHORT" else "Продать виртуальную LONG"
-                            buttonStyle(this, orange)
-                            isEnabled = !serverPaperLoading
-                            setOnClickListener {
-                                isEnabled = false
-                                Thread {
-                                    var error: String? = null
-                                    var updated: JSONObject? = null
-                                    try {
-                                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/sell")
-                                            .openConnection() as HttpURLConnection
-                                        try {
-                                            connection.requestMethod = "POST"
-                                            connection.doOutput = true
-                                            connection.connectTimeout = 15000
-                                            connection.readTimeout = 20000
-                                            connection.setRequestProperty("Content-Type", "application/json")
-                                            connection.setRequestProperty("Accept", "application/json")
-                                            val body = JSONObject().put("exchange", exchange).put("symbol", symbol).put("side", side).toString()
-                                            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                                            val code = connection.responseCode
-                                            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                                            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
-                                            if (code !in 200..299) throw Exception("HTTP $code: $raw")
-                                            updated = JSONObject(raw)
-                                        } finally { connection.disconnect() }
-                                    } catch (e: Exception) { error = e.message ?: "Ошибка продажи" }
-                                    Handler(Looper.getMainLooper()).post {
-                                        if (updated != null) {
-                                            serverPaperState = updated
-                                            serverPaperError = null
-                                        } else {
-                                            serverPaperError = error
-                                        }
-                                        refreshPaperServer()
-                                    }
-                                }.start()
-                            }
-                        }
-                        content.addView(manualSell)
                     }
                     val lastScan = remote.optString("last_scan_at", "")
                     if (lastScan.isNotBlank() && lastScan != "null") {
@@ -629,64 +558,19 @@ class CryptoScanner(private val context: Context) {
                 val remoteEnabled = remote?.optBoolean("enabled", false) ?: false
                 val storageReady = remote?.optBoolean("storage_persistent_configured", false) ?: false
                 val serverToggle = Button(context).apply {
-                    text = if (remoteEnabled) "ЭКСТРЕННЫЙ СТОП" else "Запустить авто"
-                    buttonStyle(this, if (remoteEnabled) Color.rgb(200, 35, 45) else Color.rgb(20, 145, 90))
-                    isEnabled = !serverPaperLoading && remote != null && (remoteEnabled || storageReady)
-                    setOnClickListener { togglePaperServer(!remoteEnabled) }
+                    text = if (remoteEnabled) "ЭКСТРЕННЫЙ СТОП" else "Авто — настройка сервера"
+                    buttonStyle(this, if (remoteEnabled) Color.rgb(200, 35, 45) else muted)
+                    isEnabled = false
                     layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
                 }
                 serverButtons.addView(serverToggle)
                 content.addView(serverButtons)
                 content.addView(label(
-                    "Сервер торгует только виртуально: Spot, без плеча. Реальные ордера не отправляются.",
+                    "Серверный режим: Bybit USDT Futures LONG PAPER. Реальные ордера не отправляются.",
                     11f, muted
                 ))
-                content.addView(label("ЛОКАЛЬНЫЙ ТЕСТОВЫЙ СЧЁТ (ручной)", 13f, dark, true))
-                val livePrices = mutableMapOf<String, Double>()
-                bybit?.assets?.forEach { coin ->
-                    livePrices["Bybit:" + coin.optString("symbol")] = coin.optDouble("price", 0.0)
-                }
-                val keys = paperPositions.keys().asSequence().toList()
-                var holdingsValue = 0.0
-                keys.forEach { key ->
-                    val p = paperPositions.optJSONObject(key) ?: return@forEach
-                    holdingsValue += p.optDouble("quantity", 0.0) * (livePrices[key] ?: 0.0)
-                }
-                content.addView(label("Доступно: " + formatNumber(paperCash, 2) + " USDT", 18f, dark, true))
-                content.addView(label("Открытые позиции: " + formatNumber(holdingsValue, 2) + " USDT", 14f, dark))
-                content.addView(label("Всего на счёте: " + formatNumber(paperCash + holdingsValue, 2) + " USDT", 17f, dark, true))
-                content.addView(label("Стартовый депозит $1 000 • комиссия 0,1% на каждую сторону", 12f, muted))
-                content.addView(label("ОТКРЫТЫЕ ПОЗИЦИИ", 14f, dark, true))
-                if (keys.isEmpty()) content.addView(label("Пока нет покупок. Автоматический серверный счёт работает отдельно от ручного тестового счёта.", 13f, muted))
-                keys.forEach { key ->                    val p = paperPositions.optJSONObject(key) ?: return@forEach
-                    val price = livePrices[key] ?: 0.0
-                    val qty = p.optDouble("quantity", 0.0)
-                    val value = qty * price
-                    val pnl = value - p.optDouble("cost_usdt", 0.0)
-                    content.addView(label(p.optString("symbol") + " • " + p.optString("exchange"), 15f, dark, true))
-                    content.addView(label("Количество: " + formatNumber(qty, 8) + " • Стоимость: " + formatNumber(value, 2) + " USDT", 12f, muted))
-                    content.addView(label("Прибыль/убыток: " + formatNumber(pnl, 2) + " USDT", 12f, if (pnl >= 0) Color.rgb(20,145,90) else Color.RED))
-                    val sell = Button(context).apply { text = "Продать всю позицию"; buttonStyle(this, orange) }
-                    sell.setOnClickListener { paperTrade(p.optString("exchange"), p.optString("symbol"), price, null, true) }
-                    content.addView(sell)
-                }
-                content.addView(label("ИСТОРИЯ СДЕЛОК", 14f, dark, true))
-                for (i in (paperHistory.length() - 1 downTo maxOf(0, paperHistory.length() - 20))) {
-                    val h = paperHistory.optJSONObject(i) ?: continue
-                    content.addView(label(h.optString("side") + " " + h.optString("symbol") + " • " + formatNumber(h.optDouble("price"), 8) + " USDT", 12f, dark))
-                    if (h.has("pnl_usdt")) content.addView(label("Результат: " + formatNumber(h.optDouble("pnl_usdt"), 2) + " USDT", 12f, muted))
-                }
-                val reset = Button(context).apply { text = "Сбросить виртуальный счёт до $1 000"; buttonStyle(this, muted) }
-                reset.setOnClickListener {
-                    paperCash = 1000.0
-                    paperPositions = JSONObject()
-                    paperHistory = JSONArray()
-                    savePaper()
-                    render()
-                }
-                content.addView(reset)
             } else if (selectedTab == "MARKET") {
-                content.addView(label("BYBIT SPOT • LIVE MARKET DATA", 13f, dark, true))
+                content.addView(label("BYBIT USDT FUTURES • LIVE MARKET DATA", 13f, dark, true))
                 content.addView(label("Реальные рыночные котировки Bybit. Обновление каждые 60 секунд.", 11f, muted))
                 if (liveMarketLoading && liveMarketTickers.isEmpty()) {
                     content.addView(label("Загружаем Live Market Bybit…", 13f, muted))
@@ -715,7 +599,7 @@ class CryptoScanner(private val context: Context) {
                         setPadding(dp(12), dp(11), dp(12), dp(11))
                         background = rounded(Color.rgb(20, 29, 59), 12)
                     }
-                    card.addView(label("$symbol • BYBIT SPOT", 15f, dark, true))
+                    card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))
                     card.addView(label("Цена: " + formatNumber(price, 8) + " USDT", 13f, dark, true))
                     card.addView(label("Изменение 24 ч.: " + (if (changePct >= 0) "+" else "") + formatNumber(changePct, 2) + "%", 12f, if (changePct >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true))
                     card.addView(label("Оборот 24 ч.: " + formatNumber(turnover, 0) + " USDT", 11f, muted))
@@ -968,7 +852,7 @@ class CryptoScanner(private val context: Context) {
             } else {
                 val result = y
                 content.addView(label(
-                    "Источник: ${result.source}\nПроверено пар: ${result.scanned} • Подходящих Spot-пар: ${result.eligible}\nBTC market state: ${result.btcState}",
+                    "Источник: ${result.source}\nПроверено пар: ${result.scanned} • Кандидатов Futures LONG: ${result.eligible}\nBTC market state: ${result.btcState}",
                     12f, muted
                 ))
                 if (result.error != null) {
@@ -997,7 +881,7 @@ class CryptoScanner(private val context: Context) {
                     var unchangedPairs = 0
                     var error: String? = null
                     try {
-                        val connection = URL("https://api.bybit.com/v5/market/tickers?category=spot").openConnection() as HttpURLConnection
+                        val connection = URL("https://api.bybit.com/v5/market/tickers?category=linear").openConnection() as HttpURLConnection
                         val json = try {
                             connection.requestMethod = "GET"
                             connection.useCaches = false
@@ -1063,15 +947,29 @@ class CryptoScanner(private val context: Context) {
                         connection.disconnect()
                     }
                     val json = JSONObject(raw)
-                    val array = json.optJSONArray("assets") ?: JSONArray()
-                    val list = (0 until array.length()).map { array.getJSONObject(it) }
+                    val futuresMode = json.has("candidates")
+                    val array = if (futuresMode) json.optJSONArray("candidates") ?: JSONArray()
+                        else json.optJSONArray("assets") ?: JSONArray()
+                    val list = (0 until array.length()).map { index ->
+                        val item = array.getJSONObject(index)
+                        if (futuresMode) {
+                            JSONObject()
+                                .put("symbol", item.optString("symbol"))
+                                .put("price", item.optDouble("last_price", 0.0))
+                                .put("turnover_24h_usdt", item.optDouble("turnover_24h_usdt", 0.0))
+                                .put("funding_rate", item.optString("funding_rate", "—"))
+                                .put("volume_analysis", item.optJSONObject("volume_analysis") ?: JSONObject())
+                                .put("paper_only", true)
+                        } else item
+                    }
                     val btc = json.optJSONObject("btc_market_filter")
-                    val source = json.optString("source", "Bybit public market data")
+                    val source = json.optString("source", "Bybit USDT Linear Perpetual")
                     ExchangeResult(
-                        exchange, source, json.optInt("scanned", list.size),
-                        json.optInt("eligible_pairs", 0),
-                        btc?.optString("market_state", "UNKNOWN") ?: "UNKNOWN",
-                        btc?.optBoolean("available", false) ?: false,
+                        exchange, source,
+                        if (futuresMode) json.optInt("scanned_pairs", list.size) else json.optInt("scanned", list.size),
+                        if (futuresMode) json.optInt("candidates_count", list.size) else json.optInt("eligible_pairs", 0),
+                        btc?.optString("market_state", "UNKNOWN") ?: "FUTURES",
+                        btc?.optBoolean("available", false) ?: true,
                         list
                     )
                 } catch (e: Exception) {
@@ -1115,7 +1013,7 @@ class CryptoScanner(private val context: Context) {
                     var state: JSONObject? = null
                     var error: String? = null
                     try {
-                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/state")
+                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/futures/paper/state")
                             .openConnection() as HttpURLConnection
                         try {
                             connection.requestMethod = "GET"
@@ -1126,7 +1024,53 @@ class CryptoScanner(private val context: Context) {
                             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                             val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
                             if (code !in 200..299) throw Exception("HTTP $code: $raw")
-                            state = JSONObject(raw)
+                            val payload = JSONObject(raw)
+                            val account = payload.optJSONObject("account") ?: JSONObject()
+                            val positions = payload.optJSONArray("open_positions") ?: JSONArray()
+                            val normalizedPositions = JSONArray()
+                            var positionValue = 0.0
+                            for (i in 0 until positions.length()) {
+                                val position = positions.optJSONObject(i) ?: continue
+                                val notional = position.optDouble("notional_usdt", 0.0)
+                                positionValue += notional
+                                normalizedPositions.put(JSONObject(position.toString())
+                                    .put("exchange", "BYBIT FUTURES")
+                                    .put("direction", "LONG")
+                                    .put("last_price", position.optDouble("mark_price", 0.0)))
+                            }
+                            val recent = payload.optJSONArray("recent_trades") ?: JSONArray()
+                            val normalizedHistory = JSONArray()
+                            for (i in 0 until recent.length()) {
+                                val trade = recent.optJSONObject(i) ?: continue
+                                val event = trade.optString("event_type")
+                                val side = when (event) {
+                                    "OPEN" -> "BUY"
+                                    "CLOSE" -> "SELL"
+                                    else -> event
+                                }
+                                normalizedHistory.put(JSONObject(trade.toString())
+                                    .put("side", side)
+                                    .put("exchange", "BYBIT FUTURES")
+                                    .put("closed_at", if (event == "CLOSE") trade.optString("created_at") else "")
+                                    .put("close_reason_label", trade.optString("reason")))
+                            }
+                            val netPnl = account.optDouble("realized_pnl_usdt", 0.0) +
+                                account.optDouble("unrealized_pnl_usdt", 0.0)
+                            state = JSONObject()
+                                .put("mode", "FUTURES_PAPER")
+                                .put("enabled", payload.optBoolean("enabled", false))
+                                .put("real_orders_enabled", false)
+                                .put("storage_persistent_configured", payload.optBoolean("worker_configured", false))
+                                .put("cash_usdt", account.optDouble("cash_balance_usdt", 0.0))
+                                .put("equity_usdt", account.optDouble("equity_usdt", 0.0))
+                                .put("holdings_value_usdt", positionValue)
+                                .put("profit_usdt", kotlin.math.max(netPnl, 0.0))
+                                .put("loss_usdt", kotlin.math.max(-netPnl, 0.0))
+                                .put("net_pnl_usdt", netPnl)
+                                .put("open_positions", normalizedPositions)
+                                .put("history", normalizedHistory)
+                                .put("last_scan_at", account.optString("updated_at", ""))
+                                .put("worker_configured", payload.optBoolean("worker_configured", false))
                         } finally {
                             connection.disconnect()
                         }
@@ -1143,42 +1087,9 @@ class CryptoScanner(private val context: Context) {
             }
         }
 
-        togglePaperServer = { enable ->
-            if (!serverPaperLoading) {
-                serverPaperLoading = true
-                serverPaperError = null
-                render()
-                Thread {
-                    var state: JSONObject? = null
-                    var error: String? = null
-                    try {
-                        val action = if (enable) "enable" else "disable"
-                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/$action")
-                            .openConnection() as HttpURLConnection
-                        try {
-                            connection.requestMethod = "POST"
-                            connection.connectTimeout = 15000
-                            connection.readTimeout = 20000
-                            connection.setRequestProperty("Accept", "application/json")
-                            val code = connection.responseCode
-                            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
-                            if (code !in 200..299) throw Exception("HTTP $code: $raw")
-                            state = JSONObject(raw)
-                        } finally {
-                            connection.disconnect()
-                        }
-                    } catch (e: Exception) {
-                        error = e.message ?: "Ошибка соединения"
-                    }
-                    Handler(Looper.getMainLooper()).post {
-                        serverPaperState = state ?: serverPaperState
-                        serverPaperError = error
-                        serverPaperLoading = false
-                        render()
-                    }
-                }.start()
-            }
+        togglePaperServer = { _ ->
+            serverPaperError = "Управление Futures запускается только после настройки серверного worker."
+            render()
         }
 
         fun loadAll() {
@@ -1199,7 +1110,7 @@ class CryptoScanner(private val context: Context) {
             status.text = "Загружаем данные Bybit..."
             render()
             fetchExchange("Bybit",
-                "https://han-invest-api-test.onrender.com/api/v1/crypto/bybit/analysis-latest?capital_usdt=$capital&risk_pct=$risk") {
+                "https://han-invest-api-test.onrender.com/api/v1/futures/paper/scan?limit=500") {
                 bybit = it
                 loadingCount--
                 status.text = "Данные Bybit обновлены."
