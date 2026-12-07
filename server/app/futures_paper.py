@@ -530,3 +530,103 @@ async def futures_paper_state():
     finally:
         if connection is not None:
             await connection.close()
+
+
+class ClosePositionRequest(BaseModel):
+    position_id: str = Field(min_length=36, max_length=36, pattern=r"^[0-9a-fA-F-]{36}$")
+
+
+@router.post("/api/v1/futures/paper/close")
+async def futures_paper_manual_close(request: ClosePositionRequest):
+    """Close one virtual PAPER position at the current public Bybit mark price."""
+    import os
+    import asyncpg
+    from uuid import UUID
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise HTTPException(status_code=503, detail="Futures PAPER database is not configured.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    ssl = "require" if ".supabase.co" in database_url else None
+    connection = None
+    try:
+        position_id = UUID(request.position_id)
+        connection = await asyncpg.connect(database_url, ssl=ssl, timeout=10)
+        position = await connection.fetchrow(
+            """select id, symbol, quantity, funding_paid_usdt
+                 from public.futures_paper_positions
+                where id = $1 and status = 'OPEN'""",
+            position_id,
+        )
+        if position is None:
+            raise HTTPException(status_code=404, detail="Открытая PAPER-позиция не найдена.")
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            response = await client.get(
+                f"{BYBIT_BASE}/v5/market/tickers",
+                params={"category": "linear", "symbol": position["symbol"]},
+                headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        if not isinstance(payload, dict) or payload.get("retCode") != 0:
+            raise ValueError("Bybit ticker response is invalid")
+        rows = (payload.get("result") or {}).get("list") or []
+        if not rows:
+            raise ValueError("Bybit mark price is unavailable")
+        close_price = float(rows[0].get("markPrice") or 0)
+        if close_price <= 0:
+            raise ValueError("Bybit mark price is invalid")
+        pnl = await connection.fetchval(
+            """select public.futures_paper_close_position($1, $2, $3, $4)""",
+            position_id, close_price, "MANUAL_SELL", position["funding_paid_usdt"],
+        )
+        return {
+            "ok": True, "mode": "PAPER", "symbol": position["symbol"],
+            "close_price": close_price, "realized_pnl_usdt": float(pnl),
+            "real_orders_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except (ValueError, httpx.HTTPError, asyncpg.PostgresError) as exc:
+        raise HTTPException(status_code=503, detail="Не удалось закрыть PAPER-позицию. Попробуйте обновить цену и повторить.") from exc
+    finally:
+        if connection is not None:
+            await connection.close()
+
+
+@router.post("/api/v1/futures/paper/emergency-stop")
+async def futures_paper_emergency_stop():
+    """Disable new automatic entries; existing PAPER positions remain monitored."""
+    import os
+    import asyncpg
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise HTTPException(status_code=503, detail="Futures PAPER database is not configured.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    ssl = "require" if ".supabase.co" in database_url else None
+    connection = None
+    try:
+        connection = await asyncpg.connect(database_url, ssl=ssl, timeout=10)
+        row = await connection.fetchrow(
+            """update public.futures_paper_account
+                  set enabled = false, updated_at = now()
+                where id = 1
+             returning enabled"""
+        )
+        if row is None:
+            raise HTTPException(status_code=503, detail="Futures PAPER account is not initialized.")
+        return {
+            "ok": True, "enabled": False,
+            "message": "Новые PAPER-входы остановлены. Открытые позиции продолжают контролироваться.",
+            "real_orders_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except asyncpg.PostgresError as exc:
+        raise HTTPException(status_code=503, detail="Не удалось выполнить экстренную остановку.") from exc
+    finally:
+        if connection is not None:
+            await connection.close()
