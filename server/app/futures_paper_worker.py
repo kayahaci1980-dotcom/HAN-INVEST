@@ -294,9 +294,11 @@ async def monitor_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> dict[st
     account = await pool.fetchrow(
         "select enabled from public.futures_paper_account where id = 1"
     )
-    if not account or not account["enabled"]:
+    if not account:
         return {"enabled": 0, "monitored": 0, "closed": 0}
 
+    # Emergency stop disables only new entries. Existing positions must still
+    # be monitored for Stop Loss / Take Profit until they are closed.
     positions = await pool.fetch(
         """select id, symbol, quantity, entry_price, mark_price, stop_loss,
                   take_profit, opened_at
