@@ -213,36 +213,30 @@ def build_risk_plan(
     liquidation_check = "ESTIMATE_ONLY"
 
     if risk_tiers:
-        # Tier and leverage can affect each other. Iterate until the notional
-        # and selected tier agree, using only Bybit's returned tier limits.
-        candidate_leverage = MAX_LEVERAGE
-        for _ in range(len(risk_tiers) + 2):
-            candidate_notional = min(
-                notional_by_risk, margin_available * candidate_leverage
-            )
-            tier = next(
-                (item for item in sorted(risk_tiers, key=lambda x: float(x["risk_limit_value"]))
-                 if candidate_notional <= float(item["risk_limit_value"])),
-                None,
-            )
-            if tier is None:
-                return reject("Размер позиции превышает максимальный risk limit Bybit", distance)
+        # Evaluate each tier using that tier's own leverage ceiling. A tier is
+        # valid only when the resulting notional lies above the previous
+        # tier's limit and at or below this tier's limit.
+        ordered_tiers = sorted(risk_tiers, key=lambda x: float(x["risk_limit_value"]))
+        lower_limit = 0.0
+        for tier in ordered_tiers:
+            upper_limit = float(tier["risk_limit_value"])
             allowed = min(MAX_LEVERAGE, int(float(tier["max_leverage"])))
-            if allowed < 1:
-                return reject("Bybit не разрешает безопасное плечо для этого risk tier", distance)
-            if allowed != candidate_leverage:
-                candidate_leverage = allowed
+            if allowed < 1 or upper_limit <= lower_limit:
+                lower_limit = upper_limit
                 continue
-            selected_tier = tier
-            leverage = allowed
-            notional = candidate_notional
-            mmr = float(tier["maintenance_margin_rate"])
-            mm_deduction = float(tier["mm_deduction"])
-            tier_id = int(tier["id"])
-            tier_limit = float(tier["risk_limit_value"])
-            break
+            candidate_notional = min(notional_by_risk, margin_available * allowed)
+            if lower_limit < candidate_notional <= upper_limit:
+                selected_tier = tier
+                leverage = allowed
+                notional = candidate_notional
+                mmr = float(tier["maintenance_margin_rate"])
+                mm_deduction = float(tier["mm_deduction"])
+                tier_id = int(tier["id"])
+                tier_limit = upper_limit
+                break
+            lower_limit = upper_limit
         if selected_tier is None:
-            return reject("Не удалось согласовать размер позиции и risk tier Bybit", distance)
+            return reject("Размер позиции не соответствует доступным risk tiers Bybit", distance)
         quantity = notional / entry_price
         try:
             liquidation_price = calculate_isolated_long_liquidation_price(
