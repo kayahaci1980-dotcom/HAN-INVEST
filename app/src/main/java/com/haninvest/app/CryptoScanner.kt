@@ -373,7 +373,8 @@ class CryptoScanner(private val context: Context) {
                 }
             }
             card.addView(detailsButton)
- ${coin.optString("ma20", "—")}   |   MA50: ${coin.optString("ma50", "—")}   |   ATR(14): ${coin.optString("atr_14_1d", coin.optString("atr_14", "—"))}",
+            card.addView(label(
+                "MA20: ${coin.optString("ma20", "—")}   |   MA50: ${coin.optString("ma50", "—")}   |   ATR(14): ${coin.optString("atr_14_1d", coin.optString("atr_14", "—"))}",
                 11f, muted
             ))
             card.addView(label(
