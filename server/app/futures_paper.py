@@ -1,0 +1,427 @@
+"""Risk-only primitives for the isolated Bybit USDT perpetual PAPER engine.
+
+This module never submits exchange orders. Live Bybit risk tiers are used for
+risk-check/bybit; the legacy manual-rate path remains estimate-only.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, dataclass
+from math import isfinite
+from typing import Optional
+
+import httpx
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+router = APIRouter()
+BYBIT_BASE = "https://api.bybit.com"
+FEE_RATE_PER_SIDE = 0.00055
+DEFAULT_DEPOSIT = 10_000.0
+RISK_PER_TRADE_PCT = 0.01
+PORTFOLIO_RISK_CAP_PCT = 0.05
+# Maximum isolated margin allocated to one virtual position (not max loss).
+MARGIN_PER_POSITION_CAP = 500.0
+PORTFOLIO_MARGIN_CAP_PCT = 0.80
+MAX_POSITIONS = 20
+MAX_LEVERAGE = 5
+MIN_STOP_PCT = 0.02
+MAX_STOP_PCT = 0.10
+SLIPPAGE_ROUND_TRIP_RESERVE = 0.001
+_RISK_TIER_CACHE: dict[str, tuple[float, list[dict]]] = {}
+RISK_TIER_CACHE_SECONDS = 900
+
+
+@dataclass(frozen=True)
+class RiskPlan:
+    accepted: bool
+    reason: str
+    entry_price: float
+    stop_price: float
+    take_profit_price: float
+    stop_distance_pct: float
+    leverage: int
+    notional_usdt: float
+    margin_usdt: float
+    estimated_loss_at_stop_usdt: float
+    estimated_entry_exit_fees_usdt: float
+    slippage_reserve_usdt: float
+    portfolio_risk_after_usdt: float
+    portfolio_margin_after_usdt: float
+    estimated_liquidation_price: Optional[float]
+    liquidation_check: str
+    risk_tier_id: Optional[int]
+    risk_limit_value_usdt: Optional[float]
+    maintenance_margin_rate: Optional[float]
+    maintenance_margin_deduction_usdt: Optional[float]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _finite_positive(value: float) -> bool:
+    return isfinite(value) and value > 0.0
+
+
+def calculate_isolated_long_liquidation_price(
+    *,
+    entry_price: float,
+    quantity: float,
+    leverage: int,
+    maintenance_margin_rate: float,
+    mm_deduction: float,
+    fee_rate_per_side: float = FEE_RATE_PER_SIDE,
+    extra_margin_usdt: float = 0.0,
+) -> float:
+    """Bybit USDT isolated LONG liquidation formula using the selected risk tier.
+
+    Formula:
+    [EP*Q - EP*Q/L - ExtraMargin/(1-fee) - MMDeduction]
+    / [Q - Q*MMR]
+    """
+    values = (entry_price, quantity, maintenance_margin_rate)
+    if not all(_finite_positive(v) for v in values):
+        raise ValueError("Entry, quantity and MMR must be positive")
+    if leverage < 1 or mm_deduction < 0 or extra_margin_usdt < 0:
+        raise ValueError("Invalid leverage, MM deduction or extra margin")
+    if not 0 <= fee_rate_per_side < 0.01 or maintenance_margin_rate >= 1:
+        raise ValueError("Invalid fee rate or MMR")
+    denominator = quantity * (1.0 - maintenance_margin_rate)
+    if denominator <= 0:
+        raise ValueError("Invalid liquidation denominator")
+    numerator = (
+        entry_price * quantity
+        - (entry_price * quantity / leverage)
+        - (extra_margin_usdt / (1.0 - fee_rate_per_side))
+        - mm_deduction
+    )
+    result = numerator / denominator
+    if not isfinite(result) or result <= 0:
+        raise ValueError("Calculated liquidation price is not positive")
+    return result
+
+
+async def fetch_bybit_risk_tiers(symbol: str) -> list[dict]:
+    """Fetch current risk tiers for one Bybit USDT linear perpetual symbol."""
+    clean = symbol.strip().upper()
+    if not clean.endswith("USDT") or not clean[:-4].isalnum():
+        raise ValueError("Symbol must be a USDT perpetual, for example BTCUSDT")
+    cached = _RISK_TIER_CACHE.get(clean)
+    now = time.monotonic()
+    if cached and now - cached[0] < RISK_TIER_CACHE_SECONDS:
+        return cached[1]
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        response = await client.get(
+            f"{BYBIT_BASE}/v5/market/risk-limit",
+            params={"category": "linear", "symbol": clean},
+            headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    if not isinstance(payload, dict) or payload.get("retCode") != 0:
+        raise ValueError("Bybit risk-tier response is invalid")
+    rows = (payload.get("result") or {}).get("list") or []
+    tiers = []
+    for row in rows:
+        try:
+            tier = {
+                "id": int(row["id"]),
+                "risk_limit_value": float(row["riskLimitValue"]),
+                "maintenance_margin_rate": float(row["maintenanceMargin"]),
+                "initial_margin_rate": float(row["initialMargin"]),
+                "max_leverage": float(row["maxLeverage"]),
+                "mm_deduction": float(row.get("mmDeduction") or 0),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            tier["risk_limit_value"] > 0
+            and 0 <= tier["maintenance_margin_rate"] < 0.25
+            and tier["max_leverage"] >= 1
+            and tier["mm_deduction"] >= 0
+        ):
+            tiers.append(tier)
+    tiers.sort(key=lambda item: item["risk_limit_value"])
+    if not tiers:
+        raise ValueError("Bybit returned no valid risk tiers for this symbol")
+    _RISK_TIER_CACHE[clean] = (now, tiers)
+    return tiers
+
+
+def build_risk_plan(
+    *,
+    entry_price: float,
+    stop_price: float,
+    atr: float,
+    deposit_usdt: float = DEFAULT_DEPOSIT,
+    open_risk_usdt: float = 0.0,
+    open_margin_usdt: float = 0.0,
+    open_positions: int = 0,
+    maintenance_margin_rate: Optional[float] = None,
+    fee_rate_per_side: float = FEE_RATE_PER_SIDE,
+    slippage_round_trip: float = SLIPPAGE_ROUND_TRIP_RESERVE,
+    risk_tiers: Optional[list[dict]] = None,
+) -> RiskPlan:
+    """Size a LONG paper position under per-trade and portfolio risk limits.
+
+    When risk_tiers is provided, position size is matched to the applicable
+    Bybit tier and its maximum leverage, MMR and MM deduction. Without live
+    tiers the result is estimate-only and must not be used for entry.
+    """
+    def reject(reason: str, distance: float = 0.0) -> RiskPlan:
+        return RiskPlan(False, reason, entry_price, stop_price, 0.0, distance,
+                        0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        open_risk_usdt, open_margin_usdt, None, "NOT_CHECKED",
+                        None, None, maintenance_margin_rate, None)
+
+    if not all(_finite_positive(x) for x in (entry_price, stop_price, atr, deposit_usdt)):
+        return reject("Некорректная цена, ATR или депозит")
+    if stop_price >= entry_price:
+        return reject("Для LONG стоп должен быть ниже цены входа")
+    if open_risk_usdt < 0 or open_margin_usdt < 0 or open_positions < 0:
+        return reject("Некорректное состояние открытого портфеля")
+    if not (0 <= fee_rate_per_side < 0.01 and 0 <= slippage_round_trip < 0.05):
+        return reject("Некорректные параметры комиссий или проскальзывания")
+
+    distance = (entry_price - stop_price) / entry_price
+    if distance < MIN_STOP_PCT or distance > MAX_STOP_PCT:
+        return reject("Стоп вне допустимого диапазона 2–10%", distance)
+    if open_positions >= MAX_POSITIONS:
+        return reject("Достигнут лимит 20 открытых позиций", distance)
+
+    portfolio_risk_cap = deposit_usdt * PORTFOLIO_RISK_CAP_PCT
+    trade_risk_cap = deposit_usdt * RISK_PER_TRADE_PCT
+    risk_budget = min(trade_risk_cap, portfolio_risk_cap - open_risk_usdt)
+    if risk_budget <= 0:
+        return reject("Исчерпан общий лимит риска портфеля 5%", distance)
+
+    portfolio_margin_cap = deposit_usdt * PORTFOLIO_MARGIN_CAP_PCT
+    margin_available = min(MARGIN_PER_POSITION_CAP, portfolio_margin_cap - open_margin_usdt)
+    if margin_available <= 0:
+        return reject("Недостаточно свободной маржи: резерв 20% должен сохраняться", distance)
+
+    loss_cost_ratio = distance + (2.0 * fee_rate_per_side) + slippage_round_trip
+    notional_by_risk = risk_budget / loss_cost_ratio
+    liquidation_buffer = 0.5 * atr
+    selected_tier = None
+    leverage = 0
+    notional = 0.0
+    liquidation_price = None
+    mmr = maintenance_margin_rate
+    mm_deduction = 0.0
+    tier_id = None
+    tier_limit = None
+    liquidation_check = "ESTIMATE_ONLY"
+
+    if risk_tiers:
+        # Evaluate each tier using that tier's own leverage ceiling. A tier is
+        # valid only when the resulting notional lies above the previous
+        # tier's limit and at or below this tier's limit.
+        ordered_tiers = sorted(risk_tiers, key=lambda x: float(x["risk_limit_value"]))
+        lower_limit = 0.0
+        for tier in ordered_tiers:
+            upper_limit = float(tier["risk_limit_value"])
+            allowed = min(MAX_LEVERAGE, int(float(tier["max_leverage"])))
+            if allowed < 1 or upper_limit <= lower_limit:
+                lower_limit = upper_limit
+                continue
+            candidate_notional = min(notional_by_risk, margin_available * allowed)
+            if lower_limit < candidate_notional <= upper_limit:
+                selected_tier = tier
+                leverage = allowed
+                notional = candidate_notional
+                mmr = float(tier["maintenance_margin_rate"])
+                mm_deduction = float(tier["mm_deduction"])
+                tier_id = int(tier["id"])
+                tier_limit = upper_limit
+                break
+            lower_limit = upper_limit
+        if selected_tier is None:
+            return reject("Размер позиции не соответствует доступным risk tiers Bybit", distance)
+        quantity = notional / entry_price
+        try:
+            liquidation_price = calculate_isolated_long_liquidation_price(
+                entry_price=entry_price,
+                quantity=quantity,
+                leverage=leverage,
+                maintenance_margin_rate=mmr,
+                mm_deduction=mm_deduction,
+                fee_rate_per_side=fee_rate_per_side,
+            )
+        except ValueError as exc:
+            return reject(str(exc), distance)
+        liquidation_check = "BYBIT_RISK_TIER_FORMULA"
+    else:
+        if maintenance_margin_rate is None:
+            return reject("Нет актуального maintenance margin rate Bybit для этой пары", distance)
+        if not (0 <= maintenance_margin_rate < 0.25):
+            return reject("Некорректный maintenance margin rate", distance)
+        for candidate in range(MAX_LEVERAGE, 0, -1):
+            candidate_notional = min(notional_by_risk, margin_available * candidate)
+            candidate_qty = candidate_notional / entry_price
+            try:
+                estimate = calculate_isolated_long_liquidation_price(
+                    entry_price=entry_price,
+                    quantity=candidate_qty,
+                    leverage=candidate,
+                    maintenance_margin_rate=maintenance_margin_rate,
+                    mm_deduction=0.0,
+                    fee_rate_per_side=fee_rate_per_side,
+                )
+            except ValueError:
+                continue
+            if estimate < stop_price - liquidation_buffer:
+                leverage, notional, liquidation_price = candidate, candidate_notional, estimate
+                break
+        if leverage == 0:
+            return reject("Нельзя подтвердить безопасное расстояние до ликвидации", distance)
+
+    if liquidation_price is None or liquidation_price >= stop_price - liquidation_buffer:
+        return reject("Ликвидация слишком близко к стопу по расчёту Bybit", distance)
+
+    margin = notional / leverage
+    price_loss = notional * distance
+    fees = notional * 2.0 * fee_rate_per_side
+    slippage = notional * slippage_round_trip
+    estimated_loss = price_loss + fees + slippage
+    take_profit = entry_price + 3.0 * (entry_price - stop_price)
+
+    return RiskPlan(
+        True,
+        "PAPER-план рассчитан по актуальному risk tier Bybit",
+        entry_price,
+        stop_price,
+        take_profit,
+        distance,
+        leverage,
+        notional,
+        margin,
+        estimated_loss,
+        fees,
+        slippage,
+        open_risk_usdt + estimated_loss,
+        open_margin_usdt + margin,
+        liquidation_price,
+        liquidation_check,
+        tier_id,
+        tier_limit,
+        mmr,
+        mm_deduction if risk_tiers else None,
+    )
+
+
+
+def calculate_long_stop_from_hourly_candles(
+    candles_newest_first: list[list[str]],
+    entry_price: float,
+) -> tuple[float, float]:
+    """Return (stop, ATR14) from closed hourly Bybit candles.
+
+    Stop is 0.25 ATR below the lowest low of the last five closed hours.
+    The current, still-forming hourly candle is excluded.
+    """
+    if not _finite_positive(entry_price):
+        raise ValueError("Entry price must be positive")
+    rows = list(reversed(candles_newest_first))
+    if rows:
+        rows = rows[:-1]
+    if len(rows) < 15:
+        raise ValueError("At least 15 closed hourly candles are required")
+    try:
+        highs = [float(row[2]) for row in rows]
+        lows = [float(row[3]) for row in rows]
+        closes = [float(row[4]) for row in rows]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Invalid Bybit hourly candle format") from exc
+    if any(not _finite_positive(x) for x in highs + lows + closes):
+        raise ValueError("Hourly candles contain invalid prices")
+    if any(low > high for low, high in zip(lows, highs)):
+        raise ValueError("Hourly candle low exceeds high")
+
+    true_ranges = []
+    for index in range(1, len(rows)):
+        true_ranges.append(max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        ))
+    atr14 = sum(true_ranges[-14:]) / 14.0
+    lowest_low_5h = min(lows[-5:])
+    stop_price = lowest_low_5h - 0.25 * atr14
+    distance = (entry_price - stop_price) / entry_price
+    if stop_price <= 0 or not MIN_STOP_PCT <= distance <= MAX_STOP_PCT:
+        raise ValueError("Calculated stop is outside the allowed 2–10% range")
+    return stop_price, atr14
+
+
+class RiskCheckRequest(BaseModel):
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    atr: float = Field(gt=0)
+    deposit_usdt: float = Field(default=DEFAULT_DEPOSIT, gt=0)
+    open_risk_usdt: float = Field(default=0, ge=0)
+    open_margin_usdt: float = Field(default=0, ge=0)
+    open_positions: int = Field(default=0, ge=0, le=MAX_POSITIONS)
+    maintenance_margin_rate: Optional[float] = Field(default=None, ge=0, lt=0.25)
+
+
+class BybitRiskCheckRequest(RiskCheckRequest):
+    symbol: str = Field(min_length=5, max_length=30, pattern=r"^[A-Za-z0-9]+USDT$")
+
+
+@router.get("/api/v1/futures/paper/risk-tiers/{symbol}")
+async def futures_paper_risk_tiers(symbol: str):
+    try:
+        tiers = await fetch_bybit_risk_tiers(symbol)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail="Не удалось получить risk tiers Bybit.") from exc
+    return {
+        "mode": "PAPER",
+        "symbol": symbol.upper(),
+        "source": "Bybit public /v5/market/risk-limit",
+        "tiers": tiers,
+        "real_orders_enabled": False,
+    }
+
+
+@router.post("/api/v1/futures/paper/risk-check/bybit")
+async def futures_paper_risk_check_bybit(request: BybitRiskCheckRequest):
+    try:
+        tiers = await fetch_bybit_risk_tiers(request.symbol)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail="Не удалось получить актуальные risk tiers Bybit.") from exc
+    values = request.model_dump(exclude={"symbol", "maintenance_margin_rate"})
+    plan = build_risk_plan(**values, risk_tiers=tiers)
+    return {
+        "mode": "PAPER",
+        "market": "Bybit USDT Perpetual",
+        "symbol": request.symbol.upper(),
+        "risk_source": "LIVE_BYBIT_RISK_TIERS",
+        "real_orders_enabled": False,
+        "risk_policy": {
+            "per_trade_max_usdt": request.deposit_usdt * RISK_PER_TRADE_PCT,
+            "portfolio_max_usdt": request.deposit_usdt * PORTFOLIO_RISK_CAP_PCT,
+            "portfolio_margin_max_usdt": request.deposit_usdt * PORTFOLIO_MARGIN_CAP_PCT,
+            "reserve_pct": 20,
+            "max_positions": MAX_POSITIONS,
+        },
+        "plan": plan.to_dict(),
+    }
+
+
+@router.post("/api/v1/futures/paper/risk-check")
+async def futures_paper_risk_check(request: RiskCheckRequest):
+    plan = build_risk_plan(**request.model_dump())
+    return {
+        "mode": "PAPER",
+        "market": "Bybit USDT Perpetual",
+        "real_orders_enabled": False,
+        "risk_policy": {
+            "per_trade_max_usdt": request.deposit_usdt * RISK_PER_TRADE_PCT,
+            "portfolio_max_usdt": request.deposit_usdt * PORTFOLIO_RISK_CAP_PCT,
+            "portfolio_margin_max_usdt": request.deposit_usdt * PORTFOLIO_MARGIN_CAP_PCT,
+            "reserve_pct": 20,
+            "max_positions": MAX_POSITIONS,
+        },
+        "plan": plan.to_dict(),
+    }
