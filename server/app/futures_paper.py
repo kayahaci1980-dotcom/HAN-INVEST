@@ -425,3 +425,108 @@ async def futures_paper_risk_check(request: RiskCheckRequest):
         },
         "plan": plan.to_dict(),
     }
+
+
+@router.get("/api/v1/futures/paper/state")
+async def futures_paper_state():
+    """Read-only snapshot for the Android Futures PAPER dashboard."""
+    import os
+    import asyncpg
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise HTTPException(status_code=503, detail="Futures PAPER database is not configured.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    ssl = "require" if ".supabase.co" in database_url else None
+    connection = None
+    try:
+        connection = await asyncpg.connect(database_url, ssl=ssl, timeout=10)
+        account = await connection.fetchrow(
+            """select initial_balance_usdt, cash_balance_usdt,
+                      realized_pnl_usdt, fees_paid_usdt, enabled, updated_at
+                 from public.futures_paper_account where id = 1"""
+        )
+        if account is None:
+            raise HTTPException(status_code=503, detail="Futures PAPER account is not initialized.")
+        positions = await connection.fetch(
+            """select id, symbol, quantity, entry_price, mark_price, stop_loss,
+                      take_profit, leverage, notional_usdt, margin_usdt,
+                      planned_risk_usdt, unrealized_pnl_usdt, funding_paid_usdt,
+                      opened_at
+                 from public.futures_paper_positions
+                where status = 'OPEN' order by opened_at desc limit 100"""
+        )
+        trades = await connection.fetch(
+            """select event_type, symbol, direction, price, quantity, value_usdt,
+                      fee_usdt, funding_usdt, pnl_usdt, reason, created_at
+                 from public.futures_paper_trades
+                order by created_at desc limit 30"""
+        )
+        open_margin = sum(float(p["margin_usdt"]) for p in positions)
+        open_risk = sum(float(p["planned_risk_usdt"]) for p in positions)
+        initial = float(account["initial_balance_usdt"])
+        cash = float(account["cash_balance_usdt"])
+        realized = float(account["realized_pnl_usdt"])
+        unrealized = sum(float(p["unrealized_pnl_usdt"]) for p in positions)
+        return {
+            "mode": "FUTURES_PAPER",
+            "exchange": "Bybit USDT Perpetual",
+            "direction": "LONG",
+            "enabled": bool(account["enabled"]),
+            "real_orders_enabled": False,
+            "worker_configured": os.getenv("FUTURES_PAPER_WORKER_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
+            "account": {
+                "initial_balance_usdt": initial,
+                "cash_balance_usdt": cash,
+                "realized_pnl_usdt": realized,
+                "unrealized_pnl_usdt": unrealized,
+                "equity_usdt": initial + realized + unrealized,
+                "fees_paid_usdt": float(account["fees_paid_usdt"]),
+                "open_margin_usdt": open_margin,
+                "open_risk_usdt": open_risk,
+                "updated_at": account["updated_at"].isoformat() if account["updated_at"] else None,
+            },
+            "risk_policy": {
+                "max_margin_per_position_usdt": 500,
+                "max_loss_per_position_usdt": 100,
+                "max_portfolio_risk_usdt": 500,
+                "max_portfolio_margin_usdt": 8000,
+                "max_positions": 20,
+                "max_leverage": 5,
+            },
+            "open_positions": [
+                {
+                    "id": str(p["id"]), "symbol": p["symbol"],
+                    "quantity": float(p["quantity"]),
+                    "entry_price": float(p["entry_price"]),
+                    "mark_price": float(p["mark_price"]),
+                    "stop_loss": float(p["stop_loss"]),
+                    "take_profit": float(p["take_profit"]),
+                    "leverage": int(p["leverage"]),
+                    "notional_usdt": float(p["notional_usdt"]),
+                    "margin_usdt": float(p["margin_usdt"]),
+                    "planned_risk_usdt": float(p["planned_risk_usdt"]),
+                    "unrealized_pnl_usdt": float(p["unrealized_pnl_usdt"]),
+                    "funding_paid_usdt": float(p["funding_paid_usdt"]),
+                    "opened_at": p["opened_at"].isoformat(),
+                } for p in positions
+            ],
+            "recent_trades": [
+                {
+                    "event_type": t["event_type"], "symbol": t["symbol"],
+                    "direction": t["direction"], "price": float(t["price"]),
+                    "quantity": float(t["quantity"]), "value_usdt": float(t["value_usdt"]),
+                    "fee_usdt": float(t["fee_usdt"]), "funding_usdt": float(t["funding_usdt"]),
+                    "pnl_usdt": float(t["pnl_usdt"]) if t["pnl_usdt"] is not None else None,
+                    "reason": t["reason"], "created_at": t["created_at"].isoformat(),
+                } for t in trades
+            ],
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Futures PAPER state is temporarily unavailable.") from exc
+    finally:
+        if connection is not None:
+            await connection.close()
