@@ -464,9 +464,9 @@ class CryptoScanner(private val context: Context) {
             } else if (selectedTab == "PAPER") {
                 content.addView(label("ПРАВИЛА АВТОМАТИЧЕСКОЙ ТОРГОВЛИ", 13f, dark, true))
                 content.addView(label(
-                    "Покупка: оценка 83+ без ожидания BUY.\\n" +
-                    "Продажа: убыток −2% или оценка ниже 83.\\n" +
-                    "При +10%: продать и сразу купить ту же криптовалюту заново, даже если оценка ниже 83.",
+                    "Вход: подтверждённый всплеск объёма на Bybit USDT Futures.\\n" +
+                    "Открываются только LONG после проверки стопа, risk tier и цены ликвидации.\\n" +
+                    "Закрытие: Stop Loss или Take Profit по правилам Futures PAPER.",
                     12f, muted
                 ))
                 content.addView(label("СЕРВЕРНЫЙ АВТОМАТИЧЕСКИЙ СЧЁТ", 14f, Color.rgb(20, 145, 90), true))
@@ -504,8 +504,8 @@ class CryptoScanner(private val context: Context) {
                         13f, if (remote.optDouble("net_pnl_usdt") >= 0) Color.rgb(20, 145, 90) else Color.RED, true
                     ))
                     content.addView(label(
-                        if (persistent) "Хранилище: постоянный диск подключён"
-                        else "Хранилище временное — запуск заблокирован до настройки постоянного диска.",
+                        if (persistent) "Серверный Futures worker: настроен"
+                        else "Серверный Futures worker: пока не включён.",
                         12f, if (persistent) Color.rgb(20, 145, 90) else Color.rgb(190, 90, 45)
                     ))
                     val remotePositions = remote.optJSONArray("open_positions") ?: JSONArray()
@@ -692,7 +692,7 @@ class CryptoScanner(private val context: Context) {
                             "ОСТАТОК СРЕДСТВ" to accountAmount(availableCash)),
                         listOf("ПРИБЫЛЬ" to (if (profit.isFinite()) "+$" + formatNumber(profit, 2) else "—"),
                             "УБЫТОК" to (if (loss.isFinite()) "-$" + formatNumber(kotlin.math.abs(loss), 2) else "—")),
-                        listOf("ОТКРЫТЫХ ПОЗИЦИЙ" to (holdings?.let { "$it / 10" } ?: "—"))
+                        listOf("ОТКРЫТЫХ ПОЗИЦИЙ" to (holdings?.let { "$it / 20" } ?: "—"))
                     )
                     rows.forEach { rowItems ->
                         val stats = LinearLayout(context).apply {
