@@ -538,7 +538,7 @@ class CryptoScanner(private val context: Context) {
                     }
                     val lastScan = remote.optString("last_scan_at", "")
                     if (lastScan.isNotBlank() && lastScan != "null") {
-                        content.addView(label("Последняя проверка: $lastScan", 10f, muted))
+                        content.addView(label("Счёт обновлён: $lastScan", 10f, muted))
                     }
                     val remoteError = remote.optString("last_error", "")
                     if (remoteError.isNotBlank() && remoteError != "null") {
