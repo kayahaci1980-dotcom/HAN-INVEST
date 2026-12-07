@@ -146,7 +146,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
             close = 100.0
             high = 101.0
             low = 99.0
-            if index == 19:
+            if index == 18:
                 low = 95.0
             candles.append([
                 str(index * 3_600_000), str(close), str(high), str(low),
