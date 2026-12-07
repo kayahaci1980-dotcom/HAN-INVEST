@@ -309,6 +309,50 @@ def build_risk_plan(
     )
 
 
+
+def calculate_long_stop_from_hourly_candles(
+    candles_newest_first: list[list[str]],
+    entry_price: float,
+) -> tuple[float, float]:
+    """Return (stop, ATR14) from closed hourly Bybit candles.
+
+    Stop is 0.25 ATR below the lowest low of the last five closed hours.
+    The current, still-forming hourly candle is excluded.
+    """
+    if not _finite_positive(entry_price):
+        raise ValueError("Entry price must be positive")
+    rows = list(reversed(candles_newest_first))
+    if rows:
+        rows = rows[:-1]
+    if len(rows) < 15:
+        raise ValueError("At least 15 closed hourly candles are required")
+    try:
+        highs = [float(row[2]) for row in rows]
+        lows = [float(row[3]) for row in rows]
+        closes = [float(row[4]) for row in rows]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError("Invalid Bybit hourly candle format") from exc
+    if any(not _finite_positive(x) for x in highs + lows + closes):
+        raise ValueError("Hourly candles contain invalid prices")
+    if any(low > high for low, high in zip(lows, highs)):
+        raise ValueError("Hourly candle low exceeds high")
+
+    true_ranges = []
+    for index in range(1, len(rows)):
+        true_ranges.append(max(
+            highs[index] - lows[index],
+            abs(highs[index] - closes[index - 1]),
+            abs(lows[index] - closes[index - 1]),
+        ))
+    atr14 = sum(true_ranges[-14:]) / 14.0
+    lowest_low_5h = min(lows[-5:])
+    stop_price = lowest_low_5h - 0.25 * atr14
+    distance = (entry_price - stop_price) / entry_price
+    if stop_price <= 0 or not MIN_STOP_PCT <= distance <= MAX_STOP_PCT:
+        raise ValueError("Calculated stop is outside the allowed 2–10% range")
+    return stop_price, atr14
+
+
 class RiskCheckRequest(BaseModel):
     entry_price: float = Field(gt=0)
     stop_price: float = Field(gt=0)
