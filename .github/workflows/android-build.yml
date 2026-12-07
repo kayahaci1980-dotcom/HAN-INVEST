@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - crypto-v0.6.0
+      - feature/futures-paper-risk-engine
     paths:
       - "app/**"
       - "*.gradle.kts"
