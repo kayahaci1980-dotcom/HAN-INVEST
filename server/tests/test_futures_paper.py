@@ -8,6 +8,8 @@ class FuturesPaperRiskTests(unittest.TestCase):
     def test_risk_endpoint_is_registered(self):
         paths = {route.path for route in api_app.routes}
         self.assertIn("/api/v1/futures/paper/risk-check", paths)
+        self.assertIn("/api/v1/futures/paper/risk-check/bybit", paths)
+        self.assertIn("/api/v1/futures/paper/risk-tiers/{symbol}", paths)
 
     def test_position_respects_trade_and_portfolio_risk_caps(self):
         plan = build_risk_plan(
@@ -92,6 +94,36 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertEqual(plan.maintenance_margin_deduction_usdt, 10.0)
         self.assertEqual(plan.liquidation_check, "BYBIT_RISK_TIER_FORMULA")
         self.assertLess(plan.estimated_liquidation_price, 97.5)
+
+
+    def test_position_above_all_returned_risk_tiers_is_rejected(self):
+        plan = build_risk_plan(
+            entry_price=100.0,
+            stop_price=98.0,
+            atr=1.0,
+            risk_tiers=[
+                {
+                    "id": 1,
+                    "risk_limit_value": 100.0,
+                    "maintenance_margin_rate": 0.01,
+                    "max_leverage": 5.0,
+                    "mm_deduction": 0.0,
+                }
+            ],
+        )
+        self.assertFalse(plan.accepted)
+        self.assertIn("risk tiers", plan.reason)
+
+    def test_risk_tier_formula_does_not_claim_exchange_validation_without_tiers(self):
+        plan = build_risk_plan(
+            entry_price=100.0,
+            stop_price=98.0,
+            atr=1.0,
+            maintenance_margin_rate=0.005,
+        )
+        self.assertTrue(plan.accepted, plan.reason)
+        self.assertEqual(plan.liquidation_check, "ESTIMATE_ONLY")
+        self.assertIsNone(plan.risk_tier_id)
 
     def test_stop_outside_two_to_ten_percent_is_rejected(self):
         too_tight = build_risk_plan(
