@@ -579,7 +579,7 @@ async def futures_paper_manual_close(request: ClosePositionRequest):
             raise ValueError("Bybit mark price is invalid")
         pnl = await connection.fetchval(
             """select public.futures_paper_close_position($1, $2, $3, $4)""",
-            position_id, close_price, "MANUAL_SELL", position["funding_paid_usdt"],
+            position_id, close_price, "MANUAL_SELL",
         )
         return {
             "ok": True, "mode": "PAPER", "symbol": position["symbol"],
