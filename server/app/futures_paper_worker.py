@@ -174,7 +174,7 @@ async def open_candidates_once(
             """select exists(
                  select 1 from public.futures_paper_trades
                  where exchange = 'BYBIT' and symbol = $1
-                   and created_at > now() - ($2::text || ' hours')::interval
+                   and created_at > now() - ($2 * interval '1 hour')
                )""",
             symbol, COOLDOWN_HOURS,
         )
