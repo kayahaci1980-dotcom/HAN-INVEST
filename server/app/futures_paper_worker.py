@@ -198,7 +198,7 @@ async def futures_paper_worker() -> None:
                     logger.info("Futures PAPER monitor: %s", result)
                 except asyncio.CancelledError:
                     raise
-                except (httpx.HTTPError, asyncpg.PostgresError, ValueError, KeyError):
+                except Exception:
                     logger.exception("Futures PAPER monitor cycle failed")
                 elapsed = time.monotonic() - cycle_started
                 await asyncio.sleep(max(1.0, MONITOR_INTERVAL_SECONDS - elapsed))
