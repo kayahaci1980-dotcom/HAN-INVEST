@@ -20,6 +20,7 @@ FEE_RATE_PER_SIDE = 0.00055
 DEFAULT_DEPOSIT = 10_000.0
 RISK_PER_TRADE_PCT = 0.01
 PORTFOLIO_RISK_CAP_PCT = 0.05
+# Maximum isolated margin allocated to one virtual position (not max loss).
 MARGIN_PER_POSITION_CAP = 500.0
 PORTFOLIO_MARGIN_CAP_PCT = 0.80
 MAX_POSITIONS = 20
@@ -287,7 +288,7 @@ def build_risk_plan(
 
     return RiskPlan(
         True,
-        "PAPER-план рассчитан по risk tier Bybit; автоматическое открытие пока отключено",
+        "PAPER-план рассчитан по актуальному risk tier Bybit",
         entry_price,
         stop_price,
         take_profit,
