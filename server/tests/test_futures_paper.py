@@ -138,5 +138,44 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertFalse(too_wide.accepted)
 
 
+    def test_stop_is_below_five_hour_low_by_quarter_atr(self):
+        from app.futures_paper import calculate_long_stop_from_hourly_candles
+
+        candles = []
+        for index in range(20):
+            close = 100.0
+            high = 101.0
+            low = 99.0
+            if index == 19:
+                low = 95.0
+            candles.append([
+                str(index * 3_600_000), str(close), str(high), str(low),
+                str(close), "1000", "100000",
+            ])
+        stop, atr = calculate_long_stop_from_hourly_candles(
+            list(reversed(candles)), 100.0
+        )
+        self.assertGreater(atr, 0)
+        self.assertLess(stop, 95.0)
+        self.assertAlmostEqual(stop, 95.0 - 0.25 * atr)
+
+    def test_stop_helper_rejects_stop_outside_two_to_ten_percent(self):
+        from app.futures_paper import calculate_long_stop_from_hourly_candles
+
+        candles = []
+        for index in range(20):
+            low = 70.0 if index >= 15 else 99.0
+            high = 101.0
+            close = 100.0
+            candles.append([
+                str(index * 3_600_000), str(close), str(high), str(low),
+                str(close), "1000", "100000",
+            ])
+        with self.assertRaisesRegex(ValueError, "2–10%"):
+            calculate_long_stop_from_hourly_candles(
+                list(reversed(candles)), 100.0
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
