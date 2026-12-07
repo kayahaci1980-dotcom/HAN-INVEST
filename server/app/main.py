@@ -1,4 +1,3 @@
-
 import os
 import time
 import asyncio
@@ -11,6 +10,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query
 from app.bybit import router as bybit_router
 from app.futures_paper import router as futures_paper_router
+from app.futures_market import router as futures_market_router
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
@@ -21,6 +21,7 @@ app = FastAPI(
 
 app.include_router(bybit_router)
 app.include_router(futures_paper_router)
+app.include_router(futures_market_router)
 
 app.add_middleware(
     CORSMiddleware,
