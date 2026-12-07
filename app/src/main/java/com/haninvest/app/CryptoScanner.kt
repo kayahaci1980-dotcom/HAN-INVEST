@@ -1,6 +1,7 @@
 package com.haninvest.app
 
 import android.content.Context
+import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
@@ -62,6 +63,25 @@ class CryptoScanner(private val context: Context) {
         button.setTextColor(Color.WHITE)
         button.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(color, purple)).apply { cornerRadius = dp(12).toFloat() }
         button.isAllCaps = false
+    }
+
+    private fun postPaperCommand(path: String, body: JSONObject = JSONObject()): JSONObject {
+        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/futures/paper/$path")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15000
+            connection.readTimeout = 20000
+            connection.doOutput = true
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw Exception("HTTP $code: $raw")
+            return JSONObject(raw)
+        } finally { connection.disconnect() }
     }
 
     fun createView(): View {
@@ -139,6 +159,50 @@ class CryptoScanner(private val context: Context) {
         var serverPaperError: String? = null
         var serverPaperLoading = false
         lateinit var refreshPaperServer: () -> Unit
+        fun emergencyStopWithConfirmation() {
+            AlertDialog.Builder(context)
+                .setTitle("Экстренная остановка")
+                .setMessage("Остановить новые автоматические входы? Открытые PAPER-позиции останутся под контролем Stop Loss и Take Profit.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Остановить") { _, _ ->
+                    Thread {
+                        try {
+                            postPaperCommand("emergency-stop")
+                            Handler(Looper.getMainLooper()).post {
+                                refreshPaperServer()
+                                android.widget.Toast.makeText(context, "Автоматические входы остановлены", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: Exception) {
+                            Handler(Looper.getMainLooper()).post {
+                                android.widget.Toast.makeText(context, "Не удалось остановить: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.start()
+                }.show()
+        }
+        fun sellPaperPositionWithConfirmation(positionId: String, symbol: String) {
+            AlertDialog.Builder(context)
+                .setTitle("Продать $symbol?")
+                .setMessage("Закрыть эту виртуальную PAPER-позицию по текущей mark-цене Bybit? Будут учтены комиссии и funding.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Подтвердить продажу") { _, _ ->
+                    Thread {
+                        try {
+                            val result = postPaperCommand("close", JSONObject().put("position_id", positionId))
+                            val pnl = result.optDouble("realized_pnl_usdt", 0.0)
+                            Handler(Looper.getMainLooper()).post {
+                                refreshPaperServer()
+                                android.widget.Toast.makeText(context, "Позиция $symbol закрыта • P/L ${formatNumber(pnl, 3)} USDT", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: Exception) {
+                            Handler(Looper.getMainLooper()).post {
+                                android.widget.Toast.makeText(context, "Продажа не выполнена: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                                refreshPaperServer()
+                            }
+                        }
+                    }.start()
+                }.show()
+        }
         lateinit var togglePaperServer: (Boolean) -> Unit
         fun savePaper() {
             paperPrefs.edit().putFloat("cash_usdt", paperCash.toFloat())
@@ -536,6 +600,14 @@ class CryptoScanner(private val context: Context) {
                                 formatNumber(estimatedPnl, 3) + " USDT (оценка до закрытия)",
                             12f, if (estimatedPnl >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true
                         ))
+                        val sellPosition = Button(context).apply {
+                            text = "ПРОДАТЬ"
+                            textSize = 11f
+                            buttonStyle(this, Color.rgb(195, 35, 48))
+                            isEnabled = !serverPaperLoading
+                            setOnClickListener { sellPaperPositionWithConfirmation(p.optString("id"), symbol) }
+                        }
+                        content.addView(sellPosition)
                     }
                     val lastScan = remote.optString("last_scan_at", "")
                     if (lastScan.isNotBlank() && lastScan != "null") {
@@ -561,10 +633,11 @@ class CryptoScanner(private val context: Context) {
                 val remoteEnabled = remote?.optBoolean("enabled", false) ?: false
                 val storageReady = remote?.optBoolean("storage_persistent_configured", false) ?: false
                 val serverToggle = Button(context).apply {
-                    text = if (remoteEnabled) "ЭКСТРЕННЫЙ СТОП" else "Авто — настройка сервера"
+                    text = if (remoteEnabled) "ЭКСТРЕННЫЙ СТОП" else "АВТО ОСТАНОВЛЕНО"
                     buttonStyle(this, if (remoteEnabled) Color.rgb(200, 35, 45) else muted)
-                    isEnabled = false
+                    isEnabled = remoteEnabled && !serverPaperLoading
                     layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
+                    setOnClickListener { emergencyStopWithConfirmation() }
                 }
                 serverButtons.addView(serverToggle)
                 content.addView(serverButtons)
@@ -825,8 +898,8 @@ class CryptoScanner(private val context: Context) {
                         textSize = 10f
                         buttonStyle(this, if (enabled) Color.rgb(195, 25, 48) else muted)
                         layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-                        // Server control remains locked until a protected control endpoint is implemented.
-                        isEnabled = false
+                        isEnabled = enabled && !serverPaperLoading
+                        setOnClickListener { emergencyStopWithConfirmation() }
                     }
                     controls.addView(scanButton)
                     controls.addView(stopButton)
