@@ -1,0 +1,191 @@
+"""Bybit USDT perpetual hot-volume scanner for PAPER research only.
+
+Uses public market endpoints; never places orders or requests API credentials.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime, timezone
+from statistics import median
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, HTTPException, Query
+
+router = APIRouter()
+BASE = "https://api.bybit.com"
+SCAN_TTL_SECONDS = 900
+MAX_SCAN_PAIRS = 500
+MIN_TURNOVER_24H = 100_000.0
+MAX_TURNOVER_24H = 10_000_000.0
+MIN_GROWTH_TURNOVER = 200_000.0
+HOT_MULTIPLE = 2.0
+FIVE_HOUR_AVG_MULTIPLE = 5.0
+_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def evaluate_hot_volume(
+    candles_newest_first: list[list[str]],
+    turnover_24h: float,
+    *,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate closed hourly Bybit linear candles; candle rows use V5 format."""
+    if not MIN_TURNOVER_24H <= turnover_24h <= MAX_TURNOVER_24H:
+        return {"eligible": False, "reason": "24h turnover outside 100k–10m USDT range"}
+
+    # Bybit sends newest first. Exclude the currently forming hourly candle.
+    rows = list(reversed(candles_newest_first))
+    if rows:
+        rows = rows[:-1]
+    if len(rows) < 60:
+        return {"eligible": False, "reason": "Not enough closed hourly candles"}
+
+    try:
+        closes = [float(row[4]) for row in rows]
+        turnovers = [float(row[6]) for row in rows]
+        if any(value < 0 for value in turnovers) or any(value <= 0 for value in closes):
+            return {"eligible": False, "reason": "Invalid candle values"}
+    except (ValueError, TypeError, IndexError):
+        return {"eligible": False, "reason": "Invalid candle format"}
+
+    baseline_values = turnovers[-168:] if len(turnovers) >= 168 else turnovers
+    baseline = median(baseline_values)
+    if baseline <= 0:
+        return {"eligible": False, "reason": "Zero hourly turnover baseline"}
+
+    last5 = turnovers[-5:]
+    last3 = turnovers[-3:]
+    previous48 = turnovers[-54:-6]
+    avg5_multiple = (sum(last5) / len(last5)) / baseline
+    last3_multiples = [value / baseline for value in last3]
+    previous_hot_hours = sum(value >= HOT_MULTIPLE * baseline for value in previous48)
+    recent_hot_hours = sum(value >= HOT_MULTIPLE * baseline for value in turnovers[-6:])
+    growth_turnover = sum(last5)
+    price_change_pct = (closes[-1] / closes[-6] - 1.0) * 100.0
+
+    checks = {
+        "five_hour_average_at_least_5x": avg5_multiple >= FIVE_HOUR_AVG_MULTIPLE,
+        "each_last_three_hours_at_least_2x": all(x >= HOT_MULTIPLE for x in last3_multiples),
+        "previous_48h_was_normal": previous_hot_hours <= 6,
+        "recent_burst_within_six_hours": 1 <= recent_hot_hours <= 6,
+        "growth_turnover_at_least_200k": growth_turnover >= MIN_GROWTH_TURNOVER,
+        "price_move_between_0_and_25_pct": 0.0 <= price_change_pct <= 25.0,
+    }
+    eligible = all(checks.values())
+    failed = [name for name, passed in checks.items() if not passed]
+    return {
+        "eligible": eligible,
+        "reason": "Hot-volume conditions passed" if eligible else "Failed: " + ", ".join(failed),
+        "hourly_turnover_baseline_usdt": round(baseline, 2),
+        "five_hour_average_multiple": round(avg5_multiple, 2),
+        "last_three_hour_multiples": [round(x, 2) for x in last3_multiples],
+        "previous_48h_hot_hours": previous_hot_hours,
+        "recent_six_hour_hot_hours": recent_hot_hours,
+        "growth_window_turnover_usdt": round(growth_turnover, 2),
+        "growth_window_price_change_pct": round(price_change_pct, 2),
+        "checks": checks,
+    }
+
+
+async def _get_json(client: httpx.AsyncClient, path: str, params: dict[str, str]) -> dict:
+    response = await client.get(f"{BASE}{path}", params=params)
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("retCode") != 0:
+        raise ValueError(str(payload.get("retMsg", "Bybit API error")))
+    return payload.get("result", {})
+
+
+@router.get("/api/v1/futures/paper/scan")
+async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
+    """Return research candidates only. This endpoint does not open PAPER positions."""
+    global _cache
+    now = time.time()
+    if _cache and now - _cache[0] < SCAN_TTL_SECONDS and _cache[1].get("limit") == limit:
+        return _cache[1]
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=25.0, headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"}
+        ) as client:
+            instruments, tickers = await asyncio.gather(
+                _get_json(client, "/v5/market/instruments-info", {
+                    "category": "linear", "limit": "1000"
+                }),
+                _get_json(client, "/v5/market/tickers", {"category": "linear"}),
+            )
+            tradable = {
+                item.get("symbol"): item
+                for item in instruments.get("list", [])
+                if item.get("status") == "Trading"
+                and item.get("settleCoin") == "USDT"
+                and item.get("contractType") == "LinearPerpetual"
+            }
+            eligible_tickers = []
+            for ticker in tickers.get("list", []):
+                symbol = ticker.get("symbol")
+                try:
+                    turnover = float(ticker.get("turnover24h") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if symbol in tradable and MIN_TURNOVER_24H <= turnover <= MAX_TURNOVER_24H:
+                    eligible_tickers.append((ticker, turnover))
+            selected = sorted(eligible_tickers, key=lambda pair: pair[1], reverse=True)[:limit]
+
+            semaphore = asyncio.Semaphore(6)
+
+            async def inspect(pair):
+                ticker, turnover = pair
+                async with semaphore:
+                    try:
+                        kline = await _get_json(client, "/v5/market/kline", {
+                            "category": "linear", "symbol": ticker["symbol"],
+                            "interval": "60", "limit": "200",
+                        })
+                        result = evaluate_hot_volume(kline.get("list", []), turnover)
+                        if not result.get("eligible"):
+                            return None
+                        return {
+                            "symbol": ticker["symbol"],
+                            "last_price": float(ticker.get("lastPrice") or 0),
+                            "turnover_24h_usdt": round(turnover, 2),
+                            "funding_rate": ticker.get("fundingRate"),
+                            "next_funding_time": ticker.get("nextFundingTime"),
+                            "volume_analysis": result,
+                            "paper_only": True,
+                            "position_opened": False,
+                            "cooldown_check": "PENDING_POSITION_LEDGER",
+                        }
+                    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+                        return None
+
+            candidates = [item for item in await asyncio.gather(*(inspect(pair) for pair in selected)) if item]
+            candidates.sort(
+                key=lambda item: item["volume_analysis"]["five_hour_average_multiple"],
+                reverse=True,
+            )
+            payload = {
+                "mode": "PAPER",
+                "market": "Bybit USDT Linear Perpetual",
+                "source": "Bybit public market data",
+                "real_orders_enabled": False,
+                "scanned_pairs": len(selected),
+                "candidates_count": len(candidates),
+                "scan_interval_seconds": SCAN_TTL_SECONDS,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "candidates": candidates,
+                "notice": (
+                    "Сканер только формирует кандидатов. Он не открывает позиции. "
+                    "Проверка повторной сделки за 12 часов будет включена после подключения "
+                    "постоянного журнала PAPER-позиций."
+                ),
+                "limit": limit,
+            }
+            _cache = (time.time(), payload)
+            return payload
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(
+            status_code=503, detail="Данные Bybit USDT Futures временно недоступны."
+        ) from exc
