@@ -10,6 +10,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertIn("/api/v1/futures/paper/risk-check", paths)
         self.assertIn("/api/v1/futures/paper/risk-check/bybit", paths)
         self.assertIn("/api/v1/futures/paper/risk-tiers/{symbol}", paths)
+        self.assertIn("/api/v1/futures/paper/state", paths)
 
     def test_position_respects_trade_and_portfolio_risk_caps(self):
         plan = build_risk_plan(
