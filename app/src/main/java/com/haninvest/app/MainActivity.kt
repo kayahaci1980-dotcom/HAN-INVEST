@@ -430,7 +430,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        BuySignalWorker.schedule(this)
+        androidx.work.WorkManager.getInstance(this)
+            .cancelUniqueWork("han_invest_confirmed_buy_scan")
 
         window.statusBarColor = page
         window.navigationBarColor = page
