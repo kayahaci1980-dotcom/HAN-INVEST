@@ -1,24 +1,45 @@
-
 import os
 import time
 import asyncio
 import re
 import json
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 from urllib.parse import quote_plus
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
 from app.bybit import router as bybit_router
+from app.futures_paper import router as futures_paper_router
+from app.futures_market import router as futures_market_router
 from fastapi.middleware.cors import CORSMiddleware
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    worker_task = None
+    worker_enabled = os.getenv("FUTURES_PAPER_WORKER_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+    if worker_enabled:
+        from app.futures_paper_worker import futures_paper_worker
+        worker_task = asyncio.create_task(futures_paper_worker(), name="futures-paper-worker")
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
+
 
 app = FastAPI(
     title="HAN INVEST API",
     description="Market research and investment analysis service",
     version="0.6.0",
+    lifespan=lifespan,
 )
 
 app.include_router(bybit_router)
+app.include_router(futures_paper_router)
+app.include_router(futures_market_router)
 
 app.add_middleware(
     CORSMiddleware,
