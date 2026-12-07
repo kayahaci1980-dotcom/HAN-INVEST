@@ -6,7 +6,7 @@ on:
       - feature/futures-paper-risk-engine
   pull_request:
     branches:
-      - main
+      - feature/show-all-bybit-over83
 
 permissions:
   contents: read
