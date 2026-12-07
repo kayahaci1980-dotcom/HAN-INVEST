@@ -21,11 +21,9 @@ class FuturesPaperLedgerTests(unittest.TestCase):
         self.assertTrue(decision.should_close)
         self.assertEqual(decision.close_reason, "TAKE_PROFIT")
 
-    def test_stop_wins_if_gap_crosses_both(self):
-        decision = evaluate_long_exit(mark_price=97, stop_loss=98, take_profit=96)
-        # Invalid stop/target ordering is rejected rather than guessing.
-        self.assertRaises(ValueError, evaluate_long_exit,
-                          mark_price=97, stop_loss=98, take_profit=96)
+    def test_invalid_stop_and_target_order_is_rejected(self):
+        with self.assertRaises(ValueError):
+            evaluate_long_exit(mark_price=97, stop_loss=98, take_profit=96)
 
     def test_realized_pnl_includes_both_fees_and_funding(self):
         result = calculate_long_realized_pnl(
