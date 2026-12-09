@@ -452,10 +452,11 @@ class CryptoScanner(private val context: Context) {
         }
 
         loadBybitChart = { symbolInput, intervalInput ->
-            val symbol = symbolInput.trim().uppercase().replace("/", "").replace("-", "")
+            val normalizedInput = symbolInput.trim().uppercase().replace("/", "").replace("-", "").replace(" ", "")
+            val symbol = if (normalizedInput.isNotBlank() && !normalizedInput.endsWith("USDT")) normalizedInput + "USDT" else normalizedInput
             val interval = intervalInput
             if (symbol.isBlank() || !symbol.endsWith("USDT")) {
-                chartError = "Введите пару в формате BTCUSDT"
+                chartError = "Введите тикер, например BTC или BTCUSDT"
                 chartCandles = emptyList()
                 render()
             } else if (!chartLoading) {
@@ -891,8 +892,9 @@ class CryptoScanner(private val context: Context) {
                 pairTools.addView(searchButton)
                 pairTools.addView(sortButton)
                 content.addView(pairTools)
+                val normalizedSearch = liveMarketSearch.trim().uppercase().replace("/", "").replace("-", "").replace(" ", "")
                 val visibleTickers = liveMarketTickers
-                    .filter { it.optString("symbol").contains(liveMarketSearch, ignoreCase = true) }
+                    .filter { it.optString("symbol").contains(normalizedSearch, ignoreCase = true) }
                     .let { rows ->
                         when (liveMarketSort) {
                             "Изменение" -> rows.sortedByDescending { it.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0 }
@@ -902,6 +904,9 @@ class CryptoScanner(private val context: Context) {
                         }
                     }
                 content.addView(label("Найдено пар: ${visibleTickers.size}", 10f, muted))
+                if (visibleTickers.isEmpty()) {
+                    content.addView(label("Пара не найдена на Bybit Spot. Попробуйте BTC, ETH или SOL.", 11f, Color.rgb(235, 155, 105)))
+                }
                 visibleTickers.forEach { ticker ->
                     val symbol = ticker.optString("symbol", "—")
                     val price = ticker.optString("lastPrice", "0").toDoubleOrNull() ?: 0.0
@@ -913,6 +918,12 @@ class CryptoScanner(private val context: Context) {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(12), dp(11), dp(12), dp(11))
                         background = rounded(Color.rgb(20, 29, 59), 12)
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            selectedChartSymbol = symbol
+                            loadBybitChart(symbol, selectedChartInterval)
+                        }
                     }
                     card.addView(label("$symbol • BYBIT SPOT", 15f, dark, true))
                     card.addView(label("Цена: " + formatNumber(price, 8) + " USDT", 13f, dark, true))
