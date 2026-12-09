@@ -25,6 +25,40 @@ FIVE_HOUR_AVG_MULTIPLE = 5.0
 _cache: tuple[float, dict[str, Any]] | None = None
 
 
+def calculate_hourly_indicators(candles_newest_first: list[list[str]]) -> dict[str, float | None]:
+    """Calculate indicators from closed hourly Bybit candles."""
+    rows = list(reversed(candles_newest_first))
+    if rows:
+        rows = rows[:-1]
+    try:
+        highs = [float(row[2]) for row in rows]
+        lows = [float(row[3]) for row in rows]
+        closes = [float(row[4]) for row in rows]
+        if len(closes) < 51 or any(x <= 0 for x in closes):
+            return {"rsi_14": None, "atr_14": None, "ema20": None, "ma20": None, "ma50": None}
+        changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+        gains = [max(x, 0.0) for x in changes[-14:]]
+        losses = [max(-x, 0.0) for x in changes[-14:]]
+        avg_gain = sum(gains) / 14
+        avg_loss = sum(losses) / 14
+        rsi = 100.0 if avg_loss == 0 and avg_gain > 0 else (50.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss))
+        true_ranges = []
+        for i in range(1, len(rows)):
+            true_ranges.append(max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1])))
+        atr = sum(true_ranges[-14:]) / 14
+        alpha = 2.0 / 21.0
+        ema = closes[-20]
+        for value in closes[-19:]:
+            ema = alpha * value + (1.0 - alpha) * ema
+        return {
+            "rsi_14": round(rsi, 2), "atr_14": round(atr, 8),
+            "ema20": round(ema, 8), "ma20": round(sum(closes[-20:]) / 20, 8),
+            "ma50": round(sum(closes[-50:]) / 50, 8),
+        }
+    except (ValueError, TypeError, IndexError, ZeroDivisionError):
+        return {"rsi_14": None, "atr_14": None, "ema20": None, "ma20": None, "ma50": None}
+
+
 def evaluate_hot_volume(
     candles_newest_first: list[list[str]],
     turnover_24h: float,
@@ -144,7 +178,8 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                             "category": "linear", "symbol": ticker["symbol"],
                             "interval": "60", "limit": "200",
                         })
-                        result = evaluate_hot_volume(kline.get("list", []), turnover)
+                        candles = kline.get("list", [])
+                        result = evaluate_hot_volume(candles, turnover)
                         if not result.get("eligible"):
                             return None
                         return {
@@ -154,6 +189,8 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                             "funding_rate": ticker.get("fundingRate"),
                             "next_funding_time": ticker.get("nextFundingTime"),
                             "volume_analysis": result,
+                            **calculate_hourly_indicators(candles),
+                            "change_1h_pct": round((float(candles[0][4]) / float(candles[1][4]) - 1.0) * 100.0, 2) if len(candles) > 1 and float(candles[1][4]) > 0 else None,
                             "paper_only": True,
                             "position_opened": False,
                             "cooldown_check": "PENDING_POSITION_LEDGER",
