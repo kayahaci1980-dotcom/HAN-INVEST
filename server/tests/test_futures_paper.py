@@ -160,7 +160,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertLess(stop, 95.0)
         self.assertAlmostEqual(stop, 95.0 - 0.25 * atr)
 
-    def test_stop_helper_rejects_stop_outside_two_to_ten_percent(self):
+    def test_stop_helper_caps_wide_structure_stop_at_ten_percent(self):
         from app.futures_paper import calculate_long_stop_from_hourly_candles
 
         candles = []
@@ -172,10 +172,24 @@ class FuturesPaperRiskTests(unittest.TestCase):
                 str(index * 3_600_000), str(close), str(high), str(low),
                 str(close), "1000", "100000",
             ])
-        with self.assertRaisesRegex(ValueError, "2–10%"):
-            calculate_long_stop_from_hourly_candles(
-                list(reversed(candles)), 100.0
-            )
+        stop, _ = calculate_long_stop_from_hourly_candles(
+            list(reversed(candles)), 100.0
+        )
+        self.assertAlmostEqual(stop, 90.0)
+
+    def test_stop_helper_widens_tight_structure_stop_to_two_percent(self):
+        from app.futures_paper import calculate_long_stop_from_hourly_candles
+
+        candles = []
+        for index in range(20):
+            candles.append([
+                str(index * 3_600_000), "100.0", "101.0", "99.0",
+                "100.0", "1000", "100000",
+            ])
+        stop, _ = calculate_long_stop_from_hourly_candles(
+            list(reversed(candles)), 100.0
+        )
+        self.assertAlmostEqual(stop, 98.0)
 
 
     def test_500_usdt_is_margin_allocation_not_trade_loss(self):
