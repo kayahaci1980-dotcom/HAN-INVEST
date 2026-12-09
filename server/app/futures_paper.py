@@ -513,6 +513,10 @@ async def futures_paper_state():
         )
         if account is None:
             raise HTTPException(status_code=503, detail="Futures PAPER account is not initialized.")
+        # Refresh marks in the state request as a second path in addition to
+        # the background worker. This prevents the dashboard from displaying
+        # entry prices indefinitely if the worker is delayed or unavailable.
+        price_refresh = {"status": "not_needed", "updated": 0}
         positions = await connection.fetch(
             """select id, symbol, quantity, entry_price, mark_price, stop_loss,
                       take_profit, leverage, notional_usdt, margin_usdt,
@@ -521,6 +525,50 @@ async def futures_paper_state():
                  from public.futures_paper_positions
                 where status = 'OPEN' order by opened_at desc limit 100"""
         )
+        if positions:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    response = await client.get(
+                        f"{BYBIT_BASE}/v5/market/tickers",
+                        params={"category": "linear"},
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                if not isinstance(payload, dict) or payload.get("retCode") != 0:
+                    raise ValueError("Bybit returned an invalid ticker response")
+                prices = {}
+                for item in (payload.get("result") or {}).get("list") or []:
+                    try:
+                        symbol = str(item.get("symbol") or "").upper()
+                        mark = float(item.get("markPrice") or 0)
+                        if symbol and isfinite(mark) and mark > 0:
+                            prices[symbol] = mark
+                    except (TypeError, ValueError):
+                        continue
+                refreshed = 0
+                for position in positions:
+                    mark = prices.get(str(position["symbol"]).upper())
+                    if mark is None:
+                        continue
+                    await connection.fetchval(
+                        "select public.futures_paper_mark_position($1, $2)",
+                        position["id"], mark,
+                    )
+                    refreshed += 1
+                price_refresh = {"status": "ok", "updated": refreshed}
+                # Read the database again so both position rows and account
+                # totals below use the same freshly marked snapshot.
+                positions = await connection.fetch(
+                    """select id, symbol, quantity, entry_price, mark_price, stop_loss,
+                              take_profit, leverage, notional_usdt, margin_usdt,
+                              planned_risk_usdt, unrealized_pnl_usdt, funding_paid_usdt,
+                              opened_at
+                         from public.futures_paper_positions
+                        where status = 'OPEN' order by opened_at desc limit 100"""
+                )
+            except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+                price_refresh = {"status": "bybit_unavailable", "updated": 0}
+
         trades = await connection.fetch(
             """select event_type, symbol, direction, price, quantity, value_usdt,
                       fee_usdt, funding_usdt, pnl_usdt, reason, created_at
@@ -540,6 +588,7 @@ async def futures_paper_state():
             "enabled": bool(account["enabled"]),
             "real_orders_enabled": False,
             "worker_configured": os.getenv("FUTURES_PAPER_WORKER_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
+            "price_refresh": price_refresh,
             "account": {
                 "initial_balance_usdt": initial,
                 "cash_balance_usdt": cash,
