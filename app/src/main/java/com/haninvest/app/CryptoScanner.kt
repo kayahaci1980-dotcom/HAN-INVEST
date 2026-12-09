@@ -474,8 +474,8 @@ class CryptoScanner(private val context: Context) {
                         val connection = URL(url).openConnection() as HttpURLConnection
                         val json = try {
                             connection.requestMethod = "GET"
-                            connection.connectTimeout = 15000
-                            connection.readTimeout = 20000
+                            connection.connectTimeout = 25000
+                            connection.readTimeout = 35000
                             connection.setRequestProperty("Accept", "application/json")
                             if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
                             JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
@@ -1249,8 +1249,8 @@ class CryptoScanner(private val context: Context) {
                     val connection = URL(address).openConnection() as HttpURLConnection
                     val raw = try {
                         connection.requestMethod = "GET"
-                        connection.connectTimeout = 20000
-                        connection.readTimeout = 30000
+                        connection.connectTimeout = 45000
+                        connection.readTimeout = 90000
                         connection.setRequestProperty("Accept", "application/json")
                         connection.setRequestProperty("User-Agent", "HAN-INVEST-Android/2.5")
                         if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
@@ -1284,8 +1284,8 @@ class CryptoScanner(private val context: Context) {
                     val connection = URL("https://han-invest-api-test.onrender.com/api/v1/crypto/market-context").openConnection() as HttpURLConnection
                     try {
                         connection.requestMethod = "GET"
-                        connection.connectTimeout = 15000
-                        connection.readTimeout = 20000
+                        connection.connectTimeout = 25000
+                        connection.readTimeout = 35000
                         connection.setRequestProperty("Accept", "application/json")
                         if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
                         JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
