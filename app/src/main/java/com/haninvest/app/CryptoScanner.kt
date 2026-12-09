@@ -1280,19 +1280,33 @@ class CryptoScanner(private val context: Context) {
         fun fetchExchange(exchange: String, address: String, done: (ExchangeResult) -> Unit) {
             Thread {
                 val result = try {
-                    val connection = URL(address).openConnection() as HttpURLConnection
-                    val raw = try {
-                        connection.requestMethod = "GET"
-                        connection.connectTimeout = 45000
-                        connection.readTimeout = 90000
-                        connection.setRequestProperty("Accept", "application/json")
-                        connection.setRequestProperty("User-Agent", "HAN-INVEST-Android/2.5")
-                        if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
-                        connection.inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        connection.disconnect()
+                    var raw: String? = null
+                    var lastError: String? = null
+                    for (attempt in 0 until 3) {
+                        val connection = URL(address).openConnection() as HttpURLConnection
+                        try {
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 45000
+                            connection.readTimeout = 90000
+                            connection.setRequestProperty("Accept", "application/json")
+                            connection.setRequestProperty("User-Agent", "HAN-INVEST-Android/2.5")
+                            val code = connection.responseCode
+                            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                            if (code in 200..299) {
+                                raw = body
+                                lastError = null
+                                break
+                            }
+                            lastError = "HTTP $code: " + body.take(240)
+                            if (code !in listOf(429, 500, 502, 503, 504) || attempt == 2) break
+                        } finally {
+                            connection.disconnect()
+                        }
+                        Thread.sleep(1500L * (attempt + 1))
                     }
-                    val json = JSONObject(raw)
+                    if (raw == null) throw Exception(lastError ?: "Bybit API временно недоступен")
+                    val json = JSONObject(raw!!)
                     val array = json.optJSONArray("assets") ?: JSONArray()
                     val list = (0 until array.length()).map { array.getJSONObject(it) }
                     val btc = json.optJSONObject("btc_market_filter")
