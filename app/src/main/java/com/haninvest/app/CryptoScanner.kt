@@ -479,7 +479,8 @@ class CryptoScanner(private val context: Context) {
                 background = rounded(Color.rgb(20, 29, 59), 12)
             }
             val futuresCandidate = coin.optBoolean("paper_only", false)
-            val signalText = if (futuresCandidate) "КАНДИДАТ FUTURES LONG"
+            val signalText = if (futuresCandidate && coin.optBoolean("eligible", false)) "КАНДИДАТ FUTURES LONG"
+                else if (futuresCandidate) "WATCH — условия не выполнены"
                 else if (buyAllowed) "АВТОПОКУПКА: оценка 83+"
                 else if (early) "EARLY BUY — наблюдение" else "WATCH — наблюдение"
             card.addView(label("$coinName ($shortSymbol)  •  $exchange", 16f, dark, true))
@@ -495,7 +496,7 @@ class CryptoScanner(private val context: Context) {
             } else {
                 val volume = coin.optJSONObject("volume_analysis") ?: JSONObject()
                 card.addView(label(
-                    "КАНДИДАТ BYBIT FUTURES • LONG • PAPER",
+                    if (coin.optBoolean("eligible", false)) "КАНДИДАТ BYBIT FUTURES • LONG • PAPER" else "BYBIT FUTURES • НАБЛЮДЕНИЕ",
                     12f, Color.rgb(20, 190, 115), true
                 ))
                 card.addView(label(
@@ -1081,7 +1082,7 @@ class CryptoScanner(private val context: Context) {
                     content.addView(moveRow)
                     content.addView(label("ПАРА / БИРЖА        ЦЕНА          24 Ч.       ОЦЕНКА", 10f, muted, true))
                 }
-                var shown = when (selectedTab) { "HOME" -> ranked.take(3); "ANALYSIS" -> ranked.take(30); else -> ranked }
+                var shown = when (selectedTab) { "HOME" -> ranked.take(3); "ANALYSIS" -> rankedAll; else -> ranked }
                 if (selectedTab == "MARKET") {
                     val marketSource = if (marketExchangeFilter == "ALL") ranked else rankedAll
                     shown = marketSource.filter { (_, ex) ->
@@ -1258,6 +1259,10 @@ class CryptoScanner(private val context: Context) {
                             JSONObject()
                                 .put("symbol", item.optString("symbol"))
                                 .put("price", item.optDouble("last_price", 0.0))
+                                .put("score", item.optInt("score", 0))
+                                .put("eligible", item.optBoolean("eligible", false))
+                                .put("eligibility_reason", item.optString("eligibility_reason", ""))
+                                .put("signal", item.optString("signal", "WATCH"))
                                 .put("turnover_24h_usdt", item.optDouble("turnover_24h_usdt", 0.0))
                                 .put("funding_rate", item.optString("funding_rate", "—"))
                                 .put("volume_analysis", item.optJSONObject("volume_analysis") ?: JSONObject())
