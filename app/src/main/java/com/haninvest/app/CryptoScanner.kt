@@ -1345,7 +1345,7 @@ class CryptoScanner(private val context: Context) {
                     var state: JSONObject? = null
                     var error: String? = null
                     try {
-                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/state")
+                        val connection = URL("https://han-invest-api-test.onrender.com/api/v1/futures/paper/state")
                             .openConnection() as HttpURLConnection
                         try {
                             connection.requestMethod = "GET"
@@ -1356,7 +1356,51 @@ class CryptoScanner(private val context: Context) {
                             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                             val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
                             if (code !in 200..299) throw Exception("HTTP $code: $raw")
-                            state = JSONObject(raw)
+                            val payload = JSONObject(raw)
+                            val account = payload.optJSONObject("account")
+                                ?: throw Exception("Futures PAPER account data is missing")
+                            val positions = payload.optJSONArray("open_positions") ?: JSONArray()
+                            val normalizedPositions = JSONArray()
+                            var positionValue = 0.0
+                            for (i in 0 until positions.length()) {
+                                val position = positions.optJSONObject(i) ?: continue
+                                positionValue += position.optDouble("notional_usdt", 0.0)
+                                normalizedPositions.put(JSONObject(position.toString())
+                                    .put("exchange", "BYBIT FUTURES")
+                                    .put("direction", "LONG")
+                                    .put("last_price", position.optDouble("mark_price", 0.0)))
+                            }
+                            val recent = payload.optJSONArray("recent_trades") ?: JSONArray()
+                            val normalizedHistory = JSONArray()
+                            for (i in 0 until recent.length()) {
+                                val trade = recent.optJSONObject(i) ?: continue
+                                val event = trade.optString("event_type")
+                                normalizedHistory.put(JSONObject(trade.toString())
+                                    .put("side", when (event) {
+                                        "OPEN" -> "BUY"
+                                        "CLOSE" -> "SELL"
+                                        else -> event
+                                    })
+                                    .put("exchange", "BYBIT FUTURES")
+                                    .put("closed_at", if (event == "CLOSE") trade.optString("created_at") else "")
+                                    .put("close_reason_label", trade.optString("reason")))
+                            }
+                            val netPnl = account.optDouble("realized_pnl_usdt", 0.0) +
+                                account.optDouble("unrealized_pnl_usdt", 0.0)
+                            state = JSONObject()
+                                .put("mode", "FUTURES_PAPER")
+                                .put("enabled", payload.optBoolean("enabled", false))
+                                .put("real_orders_enabled", false)
+                                .put("storage_persistent_configured", payload.optBoolean("worker_configured", false))
+                                .put("cash_usdt", account.optDouble("cash_balance_usdt", 0.0))
+                                .put("equity_usdt", account.optDouble("equity_usdt", 0.0))
+                                .put("holdings_value_usdt", positionValue)
+                                .put("profit_usdt", kotlin.math.max(netPnl, 0.0))
+                                .put("loss_usdt", kotlin.math.max(-netPnl, 0.0))
+                                .put("net_pnl_usdt", netPnl)
+                                .put("open_positions", normalizedPositions)
+                                .put("history", normalizedHistory)
+                                .put("last_scan_at", account.optString("updated_at", ""))
                         } finally {
                             connection.disconnect()
                         }
