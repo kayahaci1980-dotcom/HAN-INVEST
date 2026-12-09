@@ -4,6 +4,7 @@ import time
 import asyncio
 import re
 import json
+import logging
 from typing import Any
 from contextlib import asynccontextmanager
 from urllib.parse import quote_plus
@@ -42,10 +43,13 @@ async def lifespan(app: FastAPI):
         "FUTURES_PAPER_WORKER_ENABLED", "false"
     ).strip().lower() in {"1", "true", "yes"}
     if futures_worker_enabled:
+        logging.getLogger("han_invest").info("FUTURES_PAPER_WORKER_ENABLED=true; starting Futures PAPER worker")
         from app.futures_paper_worker import futures_paper_worker
         futures_worker_task = asyncio.create_task(
             futures_paper_worker(), name="futures-paper-worker"
         )
+    else:
+        logging.getLogger("han_invest").warning("Futures PAPER worker is disabled by FUTURES_PAPER_WORKER_ENABLED")
     try:
         yield
     finally:
