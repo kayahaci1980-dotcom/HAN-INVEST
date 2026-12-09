@@ -1209,9 +1209,10 @@ class CryptoScanner(private val context: Context) {
                                 else -> unchangedPairs++
                             }
                         }
+                        // Live Market must display every available Bybit USDT
+                        // linear perpetual ticker, not just the top 100 by turnover.
                         rows = allUsdtPairs
                             .sortedByDescending { it.optString("turnover24h", "0").toDoubleOrNull() ?: 0.0 }
-                            .take(100)
                     } catch (e: Exception) {
                         error = e.message ?: "Ошибка соединения с Bybit"
                     }
