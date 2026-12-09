@@ -28,6 +28,13 @@ async def lifespan(app: FastAPI):
     ).strip().lower() in {"1", "true", "yes"}
     if spot_workers_enabled:
         start_paper_worker()
+
+    # Public Bybit market analysis is independent from the legacy Spot PAPER worker.
+    # Keep the analysis snapshot worker running on the Futures-only service as well.
+    bybit_analysis_enabled = os.getenv(
+        "BYBIT_ANALYSIS_WORKER_ENABLED", "true"
+    ).strip().lower() in {"1", "true", "yes"}
+    if bybit_analysis_enabled:
         start_analysis_worker()
 
     futures_worker_task = None
@@ -48,8 +55,9 @@ async def lifespan(app: FastAPI):
                 await futures_worker_task
             except asyncio.CancelledError:
                 pass
-        if spot_workers_enabled:
+        if bybit_analysis_enabled:
             await stop_analysis_worker()
+        if spot_workers_enabled:
             await stop_paper_worker()
 
 
