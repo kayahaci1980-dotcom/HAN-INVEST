@@ -594,6 +594,41 @@ class CryptoScanner(private val context: Context) {
                 }
             }
             card.addView(detailsButton)
+            if (selectedTab == "ANALYSIS") {
+                val manualBuy = Button(context).apply {
+                    text = "Купить вручную • Futures PAPER"
+                    textSize = 12f
+                    buttonStyle(this, Color.rgb(20, 145, 90))
+                    setOnClickListener {
+                        isEnabled = false
+                        text = "Покупка..."
+                        Thread {
+                            var result: JSONObject? = null
+                            var failure: String? = null
+                            try {
+                                result = postPaperCommand(
+                                    "manual-open",
+                                    JSONObject().put("symbol", symbol.uppercase(Locale.US).removeSuffix("-USDT").let {
+                                        if (it.endsWith("USDT")) it else it + "USDT"
+                                    })
+                                )
+                            } catch (e: Exception) {
+                                failure = e.message ?: "Ошибка ручной покупки"
+                            }
+                            Handler(Looper.getMainLooper()).post {
+                                if (result != null) {
+                                    android.widget.Toast.makeText(context, "Виртуальная покупка $symbol выполнена", android.widget.Toast.LENGTH_LONG).show()
+                                    refreshPaperServer()
+                                } else {
+                                    android.widget.Toast.makeText(context, "Покупка не выполнена: $failure", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                                render()
+                            }
+                        }.start()
+                    }
+                }
+                card.addView(manualBuy)
+            }
             card.addView(label(
                 "MA20: ${coin.optString("ma20", "—")}   |   MA50: ${coin.optString("ma50", "—")}   |   ATR(14): ${coin.optString("atr_14_1d", coin.optString("atr_14", "—"))}",
                 11f, muted
@@ -705,6 +740,26 @@ class CryptoScanner(private val context: Context) {
                         if (serverEnabled) "Автоматический режим: ВКЛЮЧЁН" else "Автоматический режим: ВЫКЛЮЧЕН",
                         14f, if (serverEnabled) Color.rgb(20, 145, 90) else muted, true
                     ))
+                    if (!serverEnabled) {
+                        val enableAuto = Button(context).apply {
+                            text = "ВКЛЮЧИТЬ FUTURES PAPER AUTO"
+                            buttonStyle(this, Color.rgb(20, 145, 90))
+                            setOnClickListener {
+                                isEnabled = false
+                                Thread {
+                                    var error: String? = null
+                                    try { postPaperCommand("enable") }
+                                    catch (e: Exception) { error = e.message ?: "Ошибка включения" }
+                                    Handler(Looper.getMainLooper()).post {
+                                        if (error != null) serverPaperError = error
+                                        refreshPaperServer()
+                                        render()
+                                    }
+                                }.start()
+                            }
+                        }
+                        content.addView(enableAuto)
+                    }
                     content.addView(label(
                         "ОСТАТОК СРЕДСТВ: " + formatNumber(remote.optDouble("cash_usdt"), 2) + " USDT",
                         15f, dark, true
@@ -832,7 +887,9 @@ class CryptoScanner(private val context: Context) {
                         setPadding(dp(12), dp(11), dp(12), dp(11))
                         background = rounded(Color.rgb(20, 29, 59), 12)
                     }
-                    card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))\n                    card.setOnClickListener { showBybitChart(symbol) }\n                    card.isClickable = true
+                    card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))
+                    card.setOnClickListener { showBybitChart(symbol) }
+                    card.isClickable = true
                     card.addView(label("Цена: " + formatNumber(price, 8) + " USDT", 13f, dark, true))
                     card.addView(label("Изменение 24 ч.: " + (if (changePct >= 0) "+" else "") + formatNumber(changePct, 2) + "%", 12f, if (changePct >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true))
                     card.addView(label("Оборот 24 ч.: " + formatNumber(turnover, 0) + " USDT", 11f, muted))
