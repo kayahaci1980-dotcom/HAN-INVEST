@@ -648,6 +648,39 @@ async def futures_paper_manual_close(request: ClosePositionRequest):
             await connection.close()
 
 
+@router.post("/api/v1/futures/paper/enable")
+async def futures_paper_enable():
+    """Enable new virtual PAPER entries; this never enables real exchange orders."""
+    import os
+    import asyncpg
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise HTTPException(status_code=503, detail="Futures PAPER database is not configured.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    ssl = "require" if ".supabase.co" in database_url else None
+    connection = None
+    try:
+        connection = await asyncpg.connect(database_url, ssl=ssl, timeout=10)
+        row = await connection.fetchrow(
+            """update public.futures_paper_account
+                  set enabled = true, updated_at = now()
+                where id = 1
+             returning enabled"""
+        )
+        if row is None:
+            raise HTTPException(status_code=503, detail="Futures PAPER account is not initialized.")
+        return {"ok": True, "enabled": True, "mode": "FUTURES_PAPER", "real_orders_enabled": False}
+    except HTTPException:
+        raise
+    except asyncpg.PostgresError as exc:
+        raise HTTPException(status_code=503, detail="Не удалось включить Futures PAPER.") from exc
+    finally:
+        if connection is not None:
+            await connection.close()
+
+
 @router.post("/api/v1/futures/paper/emergency-stop")
 async def futures_paper_emergency_stop():
     """Disable new automatic entries; existing PAPER positions remain monitored."""
