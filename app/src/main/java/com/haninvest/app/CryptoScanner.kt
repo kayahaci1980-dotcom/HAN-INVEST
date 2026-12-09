@@ -613,7 +613,17 @@ class CryptoScanner(private val context: Context) {
                                     })
                                 )
                             } catch (e: Exception) {
-                                failure = e.message ?: "Ошибка ручной покупки"
+                                val raw = e.message ?: "Ошибка ручной покупки"
+                                failure = try {
+                                    val start = raw.indexOf('{')
+                                    if (start >= 0) {
+                                        val payload = JSONObject(raw.substring(start))
+                                        val detail = payload.opt("detail")
+                                        if (detail is JSONObject) {
+                                            detail.optString("reason", detail.optString("message", raw))
+                                        } else if (detail is String) detail else raw
+                                    } else raw
+                                } catch (_: Exception) { raw }
                             }
                             Handler(Looper.getMainLooper()).post {
                                 if (result != null) {
