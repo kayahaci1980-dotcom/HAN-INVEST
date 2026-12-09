@@ -164,6 +164,7 @@ async def open_candidates_once(
             continue
 
     opened = 0
+    skipped: dict[str, str] = {}
     for candidate in candidates:
         if opened >= 20:
             break
@@ -171,6 +172,7 @@ async def open_candidates_once(
         spec = specs.get(symbol)
         mark = marks.get(symbol)
         if not spec or mark is None:
+            skipped[symbol] = "Контракт отсутствует в списке торгуемых USDT Linear Perpetual Bybit."
             continue
 
         # The written rule blocks a symbol after any trade in the previous 12h.
@@ -183,6 +185,7 @@ async def open_candidates_once(
             symbol, COOLDOWN_HOURS,
         )
         if recent_trade:
+            skipped[symbol] = "Символ в карантине после недавней сделки."
             continue
 
         try:
@@ -196,6 +199,7 @@ async def open_candidates_once(
             tiers = await fetch_bybit_risk_tiers(symbol)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             logger.info("Skip %s: market/risk inputs unavailable: %s", symbol, exc)
+            skipped[symbol] = "Не удалось получить рыночные или риск-данные: " + str(exc)
             continue
 
         portfolio = await pool.fetchrow(
@@ -216,6 +220,7 @@ async def open_candidates_once(
         )
         if not plan.accepted or plan.liquidation_check != "BYBIT_RISK_TIER_FORMULA":
             logger.info("Skip %s: risk plan rejected: %s", symbol, plan.reason)
+            skipped[symbol] = "Проверка риска отклонена: " + str(plan.reason)
             continue
 
         lot = spec.get("lotSizeFilter") or {}
@@ -236,6 +241,7 @@ async def open_candidates_once(
             continue
         notional = quantity * entry
         if quantity < min_qty or notional < min_notional or quantity <= 0:
+            skipped[symbol] = "Размер виртуальной позиции ниже минимальных требований Bybit."
             continue
         margin = notional / Decimal(plan.leverage)
         entry_fee = notional * FEE_RATE_PER_SIDE
@@ -263,10 +269,12 @@ async def open_candidates_once(
             continue
         if liquidation >= float(stop) - 0.5 * atr14:
             logger.info("Skip %s: liquidation buffer check failed", symbol)
+            skipped[symbol] = "Недостаточный буфер между стопом и расчётной ликвидацией."
             continue
 
         if float(account["cash_balance_usdt"]) < float(margin + entry_fee):
             logger.info("Skip %s: insufficient PAPER cash", symbol)
+            skipped[symbol] = "Недостаточно свободного PAPER-баланса."
             continue
 
         try:
@@ -280,6 +288,7 @@ async def open_candidates_once(
             )
         except asyncpg.PostgresError as exc:
             logger.info("PAPER entry rejected by atomic ledger for %s: %s", symbol, exc)
+            skipped[symbol] = "База данных отклонила открытие: " + str(exc)
             continue
         opened += 1
         logger.info(
@@ -291,7 +300,7 @@ async def open_candidates_once(
             """select enabled, initial_balance_usdt, cash_balance_usdt
                from public.futures_paper_account where id = 1"""
         )
-    return {"enabled": 1, "candidates": len(candidates), "opened": opened}
+    return {"enabled": 1, "candidates": len(candidates), "opened": opened, "skipped": skipped}
 
 
 async def monitor_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> dict[str, int]:
