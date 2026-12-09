@@ -347,10 +347,18 @@ def calculate_long_stop_from_hourly_candles(
         ))
     atr14 = sum(true_ranges[-14:]) / 14.0
     lowest_low_5h = min(lows[-5:])
-    stop_price = lowest_low_5h - 0.25 * atr14
-    distance = (entry_price - stop_price) / entry_price
-    if stop_price <= 0 or not MIN_STOP_PCT <= distance <= MAX_STOP_PCT:
-        raise ValueError("Calculated stop is outside the allowed 2–10% range")
+    # Keep the structure-based stop, but fit it to the engine's explicit
+    # 2–10% risk policy. A stop closer than 2% is widened to 2%; a stop
+    # farther than 10% is capped at 10%. Position sizing then uses this
+    # final stop, so the monetary risk remains controlled by build_risk_plan.
+    raw_stop = lowest_low_5h - 0.25 * atr14
+    if raw_stop <= 0:
+        raise ValueError("Calculated structure stop is not positive")
+    raw_distance = (entry_price - raw_stop) / entry_price
+    distance = min(MAX_STOP_PCT, max(MIN_STOP_PCT, raw_distance))
+    stop_price = entry_price * (1.0 - distance)
+    if stop_price <= 0 or not MIN_STOP_PCT <= (entry_price - stop_price) / entry_price <= MAX_STOP_PCT:
+        raise ValueError("Unable to fit calculated stop to the allowed 2–10% range")
     return stop_price, atr14
 
 
