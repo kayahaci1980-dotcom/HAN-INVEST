@@ -286,7 +286,7 @@ async def analyze(
             "quote_currency": "USDT",
         }
     except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, ZeroDivisionError) as exc:
-        logger.warning("Bybit analysis skipped for %s: %s", symbol, type(exc).__name__)
+        logger.exception("Bybit analysis skipped for %s", symbol)
         return None
 
 
