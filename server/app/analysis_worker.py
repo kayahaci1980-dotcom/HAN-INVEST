@@ -26,6 +26,7 @@ async def _refresh_snapshot() -> None:
                 min_volume=100_000,
                 capital_usdt=100.0,
                 risk_pct=1.0,
+                fee_rate=0.001,
             )
             if not isinstance(payload, dict) or not isinstance(payload.get("assets"), list):
                 raise ValueError("Bybit analysis returned an invalid payload")
