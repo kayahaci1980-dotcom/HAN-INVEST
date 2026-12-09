@@ -207,6 +207,7 @@ class CryptoScanner(private val context: Context) {
         var liveMarketSort = "Объём"
         var selectedChartSymbol = "BTCUSDT"
         var selectedChartInterval = "1"
+        var selectedChartCategory = "spot"
         var chartCandles: List<BybitCandle> = emptyList()
         var chartLoading = false
         var chartError: String? = null
@@ -471,7 +472,7 @@ class CryptoScanner(private val context: Context) {
                     try {
                         val sourceInterval = if (interval == "10") "1" else interval
                         val limit = if (interval == "10") 1000 else 200
-                        val url = "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=$sourceInterval&limit=$limit"
+                        val url = "https://api.bybit.com/v5/market/kline?category=$selectedChartCategory&symbol=$symbol&interval=$sourceInterval&limit=$limit"
                         val connection = URL(url).openConnection() as HttpURLConnection
                         val json = try {
                             connection.requestMethod = "GET"
@@ -792,7 +793,7 @@ class CryptoScanner(private val context: Context) {
                     setPadding(dp(10), dp(10), dp(10), dp(10))
                     background = rounded(Color.rgb(10, 17, 39), 12)
                 }
-                chartControls.addView(label("ГРАФИК BYBIT SPOT", 14f, dark, true))
+                chartControls.addView(label("ГРАФИК BYBIT ${if (selectedChartCategory == "linear") "USDT FUTURES" else "SPOT"}", 14f, dark, true))
                 val symbolRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
                 val symbolInput = EditText(context).apply {
                     setSingleLine(true)
@@ -815,6 +816,28 @@ class CryptoScanner(private val context: Context) {
                 symbolRow.addView(symbolInput)
                 symbolRow.addView(loadChartButton)
                 chartControls.addView(symbolRow)
+                val marketTypeRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(7), 0, dp(2))
+                }
+                listOf("SPOT" to "spot", "USDT FUTURES" to "linear").forEach { (caption, category) ->
+                    val marketButton = Button(context).apply {
+                        text = caption
+                        textSize = 10f
+                        buttonStyle(this, if (selectedChartCategory == category) purple else Color.rgb(28, 38, 69))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(5) }
+                        setOnClickListener {
+                            if (selectedChartCategory != category) {
+                                selectedChartCategory = category
+                                chartCandles = emptyList()
+                                chartError = null
+                                loadBybitChart(selectedChartSymbol, selectedChartInterval)
+                            }
+                        }
+                    }
+                    marketTypeRow.addView(marketButton)
+                }
+                chartControls.addView(marketTypeRow)
                 val timeframeRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(0, dp(7), 0, dp(7))
