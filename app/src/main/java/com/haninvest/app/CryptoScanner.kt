@@ -620,7 +620,11 @@ class CryptoScanner(private val context: Context) {
                                     android.widget.Toast.makeText(context, "Виртуальная покупка $symbol выполнена", android.widget.Toast.LENGTH_LONG).show()
                                     refreshPaperServer()
                                 } else {
-                                    android.widget.Toast.makeText(context, "Покупка не выполнена: $failure", android.widget.Toast.LENGTH_LONG).show()
+                                    AlertDialog.Builder(context)
+                                        .setTitle("Покупка Futures PAPER не выполнена")
+                                        .setMessage(failure ?: "Причина не получена от сервера.")
+                                        .setPositiveButton("Понятно", null)
+                                        .show()
                                 }
                                 render()
                             }
@@ -1128,16 +1132,14 @@ class CryptoScanner(private val context: Context) {
                         ))
                     }
                     content.addView(paper)                }
+                val futuresSnapshot = bybit
                 content.addView(label(
-                    "Bybit: ${if (y.error == null) y.assets.size.toString() else "ошибка"}",
+                    if (futuresSnapshot == null) "Bybit Futures: загрузка..."
+                    else if (futuresSnapshot.error != null) "Bybit Futures: ошибка загрузки"
+                    else "Bybit Futures: ${futuresSnapshot.eligible} кандидатов LONG • проверено пар: ${futuresSnapshot.scanned}",
                     12f, muted
                 ))
-                listOf(y).filter { it.error != null }.forEach { failed ->
-                    content.addView(label("${failed.exchange}: ${failed.error}", 11f, Color.rgb(245, 95, 95)))
-                }
-                listOf(y).filter { it.error == null && it.assets.isEmpty() }.forEach { empty ->
-                    content.addView(label("${empty.exchange}: сервер ответил, но список assets пуст.", 11f, Color.rgb(230, 170, 65)))
-                }
+                futuresSnapshot?.error?.let { content.addView(label("Ошибка Futures: $it", 11f, Color.rgb(245, 95, 95))) }
             } else {
                 val result = y
                 content.addView(label(
@@ -1248,6 +1250,12 @@ class CryptoScanner(private val context: Context) {
                                 .put("turnover_24h_usdt", item.optDouble("turnover_24h_usdt", 0.0))
                                 .put("funding_rate", item.optString("funding_rate", "—"))
                                 .put("volume_analysis", item.optJSONObject("volume_analysis") ?: JSONObject())
+                                .put("rsi_14", item.opt("rsi_14") ?: JSONObject.NULL)
+                                .put("atr_14", item.opt("atr_14") ?: JSONObject.NULL)
+                                .put("ema20", item.opt("ema20") ?: JSONObject.NULL)
+                                .put("ma20", item.opt("ma20") ?: JSONObject.NULL)
+                                .put("ma50", item.opt("ma50") ?: JSONObject.NULL)
+                                .put("change_1h_pct", item.opt("change_1h_pct") ?: JSONObject.NULL)
                                 .put("paper_only", true)
                         } else item
                     }
