@@ -9,6 +9,7 @@ on:
       - fix/test-render-paper-accounting
       - feat/atr-pro-volume-50m-100m
       - feature/manual-buy-analysis-bybit-dark-ui
+      - feature/live-market-bybit-chart
     paths:
       - "app/**"
       - "server/**"
