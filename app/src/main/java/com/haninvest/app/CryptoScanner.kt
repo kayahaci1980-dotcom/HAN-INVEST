@@ -463,6 +463,7 @@ class CryptoScanner(private val context: Context) {
             } else if (!chartLoading) {
                 selectedChartSymbol = symbol
                 selectedChartInterval = interval
+                val requestedCategory = selectedChartCategory
                 chartLoading = true
                 chartError = null
                 render()
@@ -472,7 +473,7 @@ class CryptoScanner(private val context: Context) {
                     try {
                         val sourceInterval = if (interval == "10") "1" else interval
                         val limit = if (interval == "10") 1000 else 200
-                        val url = "https://api.bybit.com/v5/market/kline?category=$selectedChartCategory&symbol=$symbol&interval=$sourceInterval&limit=$limit"
+                        val url = "https://api.bybit.com/v5/market/kline?category=$requestedCategory&symbol=$symbol&interval=$sourceInterval&limit=$limit"
                         val connection = URL(url).openConnection() as HttpURLConnection
                         val json = try {
                             connection.requestMethod = "GET"
