@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.View
@@ -82,6 +84,161 @@ class CryptoScanner(private val context: Context) {
             if (code !in 200..299) throw Exception("HTTP $code: $raw")
             return JSONObject(raw)
         } finally { connection.disconnect() }
+    }
+
+
+    private data class BybitCandle(
+        val open: Double, val high: Double, val low: Double,
+        val close: Double, val volume: Double
+    )
+
+    private fun showBybitChart(symbol: String) {
+        val dialog = android.app.Dialog(context)
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(Color.rgb(8, 12, 30))
+        }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        header.addView(label("$symbol • BYBIT", 17f, dark, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        val close = TextView(context).apply {
+            text = "✕"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(4), dp(4), dp(4))
+        }
+        header.addView(close)
+        root.addView(header)
+        val priceLabel = label("Загрузка свечей Bybit…", 13f, muted, true)
+        root.addView(priceLabel)
+        val intervals = listOf("1 мин" to "1", "5 мин" to "5", "30 мин" to "30",
+            "1 час" to "60", "1 день" to "D", "1 неделя" to "W")
+        val intervalRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(intervalRow)
+        val candles = mutableListOf<BybitCandle>()
+        val chart = object : View(context) {
+            private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(42, 51, 78); strokeWidth = dp(1).toFloat()
+            }
+            private val upPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 190, 115); style = Paint.Style.FILL }
+            private val downPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(235, 75, 90); style = Paint.Style.FILL }
+            private val wickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = dp(1).toFloat() }
+            private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(158, 169, 197); textSize = dp(10).toFloat()
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val left = dp(8).toFloat()
+                val right = width - dp(58).toFloat()
+                val top = dp(18).toFloat()
+                val bottom = height * 0.72f
+                val volTop = height * 0.79f
+                val volBottom = height - dp(20).toFloat()
+                for (i in 0..4) {
+                    val y = top + (bottom - top) * i / 4f
+                    canvas.drawLine(left, y, right, y, gridPaint)
+                }
+                if (candles.isEmpty()) {
+                    canvas.drawText("Нет данных свечей", left + dp(12), height / 2f, textPaint)
+                    return
+                }
+                val minPrice = candles.minOf { it.low }
+                val maxPrice = candles.maxOf { it.high }
+                val range = (maxPrice - minPrice).takeIf { it > 0.0 } ?: (maxPrice * 0.001).coerceAtLeast(0.00000001)
+                val maxVolume = candles.maxOf { it.volume }.coerceAtLeast(0.00000001)
+                val slot = (right - left) / candles.size
+                val bodyWidth = (slot * 0.66f).coerceAtLeast(dp(2).toFloat())
+                candles.forEachIndexed { index, candle ->
+                    val x = left + slot * (index + 0.5f)
+                    fun yFor(value: Double) = bottom - ((value - minPrice) / range).toFloat() * (bottom - top)
+                    val rising = candle.close >= candle.open
+                    val paint = if (rising) upPaint else downPaint
+                    wickPaint.color = paint.color
+                    canvas.drawLine(x, yFor(candle.high), x, yFor(candle.low), wickPaint)
+                    val y1 = yFor(maxOf(candle.open, candle.close))
+                    val y2 = yFor(minOf(candle.open, candle.close))
+                    canvas.drawRect(x - bodyWidth / 2, y1, x + bodyWidth / 2,
+                        maxOf(y2, y1 + dp(1)), paint)
+                    val vh = ((candle.volume / maxVolume) * (volBottom - volTop)).toFloat()
+                    canvas.drawRect(x - bodyWidth / 2, volBottom - vh, x + bodyWidth / 2,
+                        volBottom, paint)
+                }
+                canvas.drawText(formatNumber(maxPrice, 6), right + dp(4), top + dp(4), textPaint)
+                canvas.drawText(formatNumber(minPrice, 6), right + dp(4), bottom, textPaint)
+                canvas.drawText("VOL", left, volTop - dp(4), textPaint)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+            setBackgroundColor(Color.rgb(8, 12, 30))
+        }
+        root.addView(chart)
+        var selectedInterval = "5"
+        fun loadCandles(interval: String) {
+            selectedInterval = interval
+            candles.clear()
+            chart.invalidate()
+            priceLabel.text = "Загрузка свечей Bybit…"
+            intervalRow.removeAllViews()
+            intervals.forEach { (caption, value) ->
+                val b = Button(context).apply {
+                    text = caption
+                    textSize = 9f
+                    minWidth = 0
+                    setPadding(dp(2), 0, dp(2), 0)
+                    buttonStyle(this, if (value == selectedInterval) blue else Color.rgb(28, 38, 69))
+                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(2) }
+                    setOnClickListener { loadCandles(value) }
+                }
+                intervalRow.addView(b)
+            }
+            Thread {
+                var loaded = emptyList<BybitCandle>()
+                var latest = "—"
+                var error: String? = null
+                try {
+                    val url = URL("https://api.bybit.com/v5/market/kline?category=linear&symbol=$symbol&interval=$interval&limit=120")
+                    val connection = url.openConnection() as HttpURLConnection
+                    val json = try {
+                        connection.requestMethod = "GET"
+                        connection.connectTimeout = 15000
+                        connection.readTimeout = 20000
+                        connection.setRequestProperty("Accept", "application/json")
+                        if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
+                        JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    } finally { connection.disconnect() }
+                    if (json.optInt("retCode", -1) != 0) throw Exception(json.optString("retMsg", "Bybit API error"))
+                    val rows = json.optJSONObject("result")?.optJSONArray("list") ?: JSONArray()
+                    loaded = (0 until rows.length()).mapNotNull { i ->
+                        val row = rows.optJSONArray(i) ?: return@mapNotNull null
+                        if (row.length() < 6) return@mapNotNull null
+                        BybitCandle(row.optString(1).toDoubleOrNull() ?: return@mapNotNull null,
+                            row.optString(2).toDoubleOrNull() ?: return@mapNotNull null,
+                            row.optString(3).toDoubleOrNull() ?: return@mapNotNull null,
+                            row.optString(4).toDoubleOrNull() ?: return@mapNotNull null,
+                            row.optString(5).toDoubleOrNull() ?: 0.0)
+                    }.reversed()
+                    latest = loaded.lastOrNull()?.let { formatNumber(it.close, 8) } ?: "—"
+                } catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
+                Handler(Looper.getMainLooper()).post {
+                    if (!dialog.isShowing) return@post
+                    candles.clear()
+                    candles.addAll(loaded)
+                    priceLabel.text = if (error == null) "Последняя цена: $latest USDT • Свечей: ${loaded.size}"
+                        else "Ошибка Bybit: $error"
+                    chart.invalidate()
+                }
+            }.start()
+        }
+        close.setOnClickListener { dialog.dismiss() }
+        loadCandles(selectedInterval)
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setLayout(-1, -1)
     }
 
     fun createView(): View {
@@ -675,7 +832,7 @@ class CryptoScanner(private val context: Context) {
                         setPadding(dp(12), dp(11), dp(12), dp(11))
                         background = rounded(Color.rgb(20, 29, 59), 12)
                     }
-                    card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))
+                    card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))\n                    card.setOnClickListener { showBybitChart(symbol) }\n                    card.isClickable = true
                     card.addView(label("Цена: " + formatNumber(price, 8) + " USDT", 13f, dark, true))
                     card.addView(label("Изменение 24 ч.: " + (if (changePct >= 0) "+" else "") + formatNumber(changePct, 2) + "%", 12f, if (changePct >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true))
                     card.addView(label("Оборот 24 ч.: " + formatNumber(turnover, 0) + " USDT", 11f, muted))
