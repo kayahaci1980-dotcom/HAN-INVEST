@@ -180,10 +180,14 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                         })
                         candles = kline.get("list", [])
                         result = evaluate_hot_volume(candles, turnover)
-                        if not result.get("eligible"):
-                            return None
+                        checks = result.get("checks", {})
+                        score = round(100.0 * sum(1 for passed in checks.values() if passed) / max(1, len(checks)))
                         return {
                             "symbol": ticker["symbol"],
+                            "eligible": bool(result.get("eligible")),
+                            "eligibility_reason": result.get("reason", ""),
+                            "score": score,
+                            "signal": "LONG" if result.get("eligible") else "WATCH",
                             "last_price": float(ticker.get("lastPrice") or 0),
                             "turnover_24h_usdt": round(turnover, 2),
                             "funding_rate": ticker.get("fundingRate"),
@@ -198,21 +202,22 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                     except (httpx.HTTPError, ValueError, TypeError, KeyError):
                         return None
 
-            candidates = [item for item in await asyncio.gather(*(inspect(pair) for pair in selected)) if item]
-            candidates.sort(
-                key=lambda item: item["volume_analysis"]["five_hour_average_multiple"],
+            inspected = [item for item in await asyncio.gather(*(inspect(pair) for pair in selected)) if item]
+            inspected.sort(
+                key=lambda item: (item["score"], item["turnover_24h_usdt"]),
                 reverse=True,
             )
+            candidates_count = sum(1 for item in inspected if item["eligible"])
             payload = {
                 "mode": "PAPER",
                 "market": "Bybit USDT Linear Perpetual",
                 "source": "Bybit public market data",
                 "real_orders_enabled": False,
                 "scanned_pairs": len(selected),
-                "candidates_count": len(candidates),
+                "candidates_count": candidates_count,
                 "scan_interval_seconds": SCAN_TTL_SECONDS,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
-                "candidates": candidates,
+                "candidates": inspected,
                 "notice": (
                     "Сканер только формирует кандидатов. Он не открывает позиции. "
                     "Проверка повторной сделки за 12 часов будет включена после подключения "
