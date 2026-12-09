@@ -136,6 +136,10 @@ async def open_candidates_once(
     scan = scan_result if scan_result is not None else await scan_futures_paper(limit=500)
     candidates = scan.get("candidates") or []
     if not candidates:
+        logger.info(
+            "Futures PAPER no-entry: scan found 0 candidates; scanned_pairs=%s",
+            scan.get("scanned_pairs", 0),
+        )
         return {"enabled": 1, "candidates": 0, "opened": 0}
 
     instruments, tickers = await asyncio.gather(
