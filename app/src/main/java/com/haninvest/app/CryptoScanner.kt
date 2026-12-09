@@ -13,6 +13,8 @@ import android.text.InputType
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -201,6 +203,14 @@ class CryptoScanner(private val context: Context) {
         lateinit var refreshLiveMarket: () -> Unit
         var marketExchangeFilter = "ALL"
         var marketMoveFilter = "ALL"
+        var liveMarketSearch = ""
+        var liveMarketSort = "Объём"
+        var selectedChartSymbol = "BTCUSDT"
+        var selectedChartInterval = "1"
+        var chartCandles: List<BybitCandle> = emptyList()
+        var chartLoading = false
+        var chartError: String? = null
+        lateinit var loadBybitChart: (String, String) -> Unit
         var loadingCount = 0
 
         fun addTab(title: String, key: String, color: Int) {
@@ -439,6 +449,79 @@ class CryptoScanner(private val context: Context) {
             content.addView(View(context).apply {
                 layoutParams = LinearLayout.LayoutParams(1, dp(9))
             })
+        }
+
+        loadBybitChart = { symbolInput, intervalInput ->
+            val symbol = symbolInput.trim().uppercase().replace("/", "").replace("-", "")
+            val interval = intervalInput
+            if (symbol.isBlank() || !symbol.endsWith("USDT")) {
+                chartError = "Введите пару в формате BTCUSDT"
+                chartCandles = emptyList()
+                render()
+            } else if (!chartLoading) {
+                selectedChartSymbol = symbol
+                selectedChartInterval = interval
+                chartLoading = true
+                chartError = null
+                render()
+                Thread {
+                    var candles = emptyList<BybitCandle>()
+                    var error: String? = null
+                    try {
+                        val sourceInterval = if (interval == "10") "1" else interval
+                        val limit = if (interval == "10") 1000 else 200
+                        val url = "https://api.bybit.com/v5/market/kline?category=spot&symbol=$symbol&interval=$sourceInterval&limit=$limit"
+                        val connection = URL(url).openConnection() as HttpURLConnection
+                        val json = try {
+                            connection.requestMethod = "GET"
+                            connection.connectTimeout = 15000
+                            connection.readTimeout = 20000
+                            connection.setRequestProperty("Accept", "application/json")
+                            if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
+                            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        } finally {
+                            connection.disconnect()
+                        }
+                        if (json.optInt("retCode", -1) != 0) throw Exception(json.optString("retMsg", "Bybit API error"))
+                        val raw = json.optJSONObject("result")?.optJSONArray("list") ?: JSONArray()
+                        val parsed = (0 until raw.length()).mapNotNull { index ->
+                            val row = raw.optJSONArray(index) ?: return@mapNotNull null
+                            if (row.length() < 6) return@mapNotNull null
+                            BybitCandle(
+                                time = row.optString(0).toLongOrNull() ?: return@mapNotNull null,
+                                open = row.optString(1).toDoubleOrNull() ?: return@mapNotNull null,
+                                high = row.optString(2).toDoubleOrNull() ?: return@mapNotNull null,
+                                low = row.optString(3).toDoubleOrNull() ?: return@mapNotNull null,
+                                close = row.optString(4).toDoubleOrNull() ?: return@mapNotNull null,
+                                volume = row.optString(5).toDoubleOrNull() ?: 0.0
+                            )
+                        }.sortedBy { it.time }
+                        candles = if (interval == "10") {
+                            parsed.groupBy { (it.time / 600000L) * 600000L }
+                                .toSortedMap()
+                                .map { (bucket, group) ->
+                                    BybitCandle(
+                                        time = bucket,
+                                        open = group.first().open,
+                                        high = group.maxOf { it.high },
+                                        low = group.minOf { it.low },
+                                        close = group.last().close,
+                                        volume = group.sumOf { it.volume }
+                                    )
+                                }.takeLast(200)
+                        } else parsed
+                        if (candles.isEmpty()) throw Exception("Bybit не вернул свечи для $symbol")
+                    } catch (e: Exception) {
+                        error = e.message ?: "Не удалось загрузить свечи"
+                    }
+                    Handler(Looper.getMainLooper()).post {
+                        if (error == null) chartCandles = candles
+                        chartError = error
+                        chartLoading = false
+                        render()
+                    }
+                }.start()
+            }
         }
 
         render = {
@@ -703,7 +786,123 @@ class CryptoScanner(private val context: Context) {
                 if (liveMarketTickers.isEmpty() && !liveMarketLoading && liveMarketError == null) {
                     content.addView(label("Ожидаем котировки Bybit…", 13f, muted))
                 }
-                liveMarketTickers.forEach { ticker ->
+                val chartControls = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    background = rounded(Color.rgb(10, 17, 39), 12)
+                }
+                chartControls.addView(label("ГРАФИК BYBIT SPOT", 14f, dark, true))
+                val symbolRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                val symbolInput = EditText(context).apply {
+                    setSingleLine(true)
+                    hint = "Торговая пара, например BTCUSDT"
+                    setText(selectedChartSymbol)
+                    textSize = 13f
+                    setTextColor(dark)
+                    setHintTextColor(muted)
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    background = rounded(Color.rgb(24, 34, 68), 9)
+                    setPadding(dp(9), dp(7), dp(9), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) }
+                }
+                val loadChartButton = Button(context).apply {
+                    text = "Показать"
+                    textSize = 11f
+                    buttonStyle(this, blue)
+                    setOnClickListener { loadBybitChart(symbolInput.text.toString(), selectedChartInterval) }
+                }
+                symbolRow.addView(symbolInput)
+                symbolRow.addView(loadChartButton)
+                chartControls.addView(symbolRow)
+                val timeframeRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(7), 0, dp(7))
+                }
+                listOf("1м" to "1", "10м" to "10", "1ч" to "60", "1д" to "D", "1н" to "W").forEach { (caption, value) ->
+                    val timeframeButton = Button(context).apply {
+                        text = caption
+                        textSize = 10f
+                        setPadding(dp(2), 0, dp(2), 0)
+                        buttonStyle(this, if (selectedChartInterval == value) purple else Color.rgb(28, 38, 69))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(4) }
+                        setOnClickListener { loadBybitChart(selectedChartSymbol, value) }
+                    }
+                    timeframeRow.addView(timeframeButton)
+                }
+                chartControls.addView(timeframeRow)
+                if (chartLoading) chartControls.addView(label("Загружаем свечи Bybit…", 11f, muted))
+                chartError?.let { chartControls.addView(label("График: $it", 11f, Color.rgb(245, 105, 105))) }
+                if (chartCandles.isNotEmpty()) {
+                    val last = chartCandles.last()
+                    chartControls.addView(label(
+                        "$selectedChartSymbol • Цена: ${formatNumber(last.close, 8)} USDT",
+                        12f, dark, true
+                    ))
+                    chartControls.addView(BybitCandlestickView(context).apply {
+                        setCandles(chartCandles)
+                        layoutParams = LinearLayout.LayoutParams(-1, dp(260))
+                    })
+                    chartControls.addView(label("Свечи Bybit • Объём торгов внизу графика", 10f, muted))
+                } else if (!chartLoading && chartError == null) {
+                    chartControls.addView(label("Выберите пару и период, чтобы загрузить свечной график.", 11f, muted))
+                }
+                content.addView(chartControls)
+                content.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(1, dp(10)) })
+
+                val pairTools = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val pairSearch = EditText(context).apply {
+                    hint = "Поиск пары"
+                    setSingleLine(true)
+                    setText(liveMarketSearch)
+                    textSize = 12f
+                    setTextColor(dark)
+                    setHintTextColor(muted)
+                    background = rounded(Color.rgb(24, 34, 68), 9)
+                    setPadding(dp(9), dp(7), dp(9), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+                }
+                val searchButton = Button(context).apply {
+                    text = "Найти"
+                    textSize = 10f
+                    buttonStyle(this, blue)
+                    setOnClickListener {
+                        liveMarketSearch = pairSearch.text.toString().trim().uppercase()
+                        render()
+                    }
+                }
+                val sortButton = Button(context).apply {
+                    text = "Сорт.: $liveMarketSort"
+                    textSize = 10f
+                    buttonStyle(this, purple)
+                    setOnClickListener {
+                        liveMarketSort = when (liveMarketSort) {
+                            "Объём" -> "Изменение"
+                            "Изменение" -> "Цена"
+                            "Цена" -> "Название"
+                            else -> "Объём"
+                        }
+                        render()
+                    }
+                }
+                pairTools.addView(pairSearch)
+                pairTools.addView(searchButton)
+                pairTools.addView(sortButton)
+                content.addView(pairTools)
+                val visibleTickers = liveMarketTickers
+                    .filter { it.optString("symbol").contains(liveMarketSearch, ignoreCase = true) }
+                    .let { rows ->
+                        when (liveMarketSort) {
+                            "Изменение" -> rows.sortedByDescending { it.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0 }
+                            "Цена" -> rows.sortedByDescending { it.optString("lastPrice", "0").toDoubleOrNull() ?: 0.0 }
+                            "Название" -> rows.sortedBy { it.optString("symbol") }
+                            else -> rows.sortedByDescending { it.optString("turnover24h", "0").toDoubleOrNull() ?: 0.0 }
+                        }
+                    }
+                content.addView(label("Найдено пар: ${visibleTickers.size}", 10f, muted))
+                visibleTickers.forEach { ticker ->
                     val symbol = ticker.optString("symbol", "—")
                     val price = ticker.optString("lastPrice", "0").toDoubleOrNull() ?: 0.0
                     val changePct = (ticker.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0) * 100.0
