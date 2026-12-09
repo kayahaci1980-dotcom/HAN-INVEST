@@ -76,12 +76,37 @@ def calculate_position_sizing(
 
 
 async def get_json(client: httpx.AsyncClient, path: str, params: dict):
-    response = await client.get(f"{BASE}{path}", params=params)
-    response.raise_for_status()
-    data = response.json()
-    if data.get("retCode") != 0:
-        raise ValueError(str(data.get("retMsg", "Bybit API error")))
-    return data.get("result", {})
+    """Fetch Bybit public market data with bounded retries for transient outages."""
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = await client.get(f"{BASE}{path}", params=params)
+            if response.status_code == 429 or response.status_code >= 500:
+                response.raise_for_status()
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("Bybit returned an invalid response")
+            ret_code = data.get("retCode")
+            if ret_code in (10006, 10016, 10018):
+                raise httpx.HTTPStatusError(
+                    f"Transient Bybit API error: {data.get('retMsg', ret_code)}",
+                    request=response.request,
+                    response=response,
+                )
+            if ret_code != 0:
+                raise ValueError(str(data.get("retMsg", "Bybit API error")))
+            return data.get("result", {})
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as exc:
+            last_error = exc
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            if isinstance(exc, httpx.HTTPStatusError) and status not in (429, 500, 502, 503, 504):
+                raise
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+    if last_error is not None:
+        raise last_error
+    raise httpx.HTTPError("Bybit request failed")
 
 
 async def fetch_spot_ticker_prices(symbols: list[str]) -> dict[str, float]:
