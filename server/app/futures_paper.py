@@ -462,9 +462,12 @@ async def futures_paper_manual_open(request: ManualOpenRequest):
                 connection, client, {"candidates": [{"symbol": symbol}]}
             )
         if result.get("opened", 0) < 1:
+            reason = (result.get("skipped") or {}).get(symbol)
+            if not reason:
+                reason = "Символ не попал в список кандидатов Futures LONG или сканер не вернул его."
             raise HTTPException(
                 status_code=409,
-                detail="Позиция не открыта: символ не поддерживается Bybit Futures или не прошёл проверки риска, ликвидности, лимитов, стопа либо карантина. Проверьте журнал сервера.",
+                detail={"message": "Позиция PAPER не открыта", "symbol": symbol, "reason": reason},
             )
         return {
             "ok": True, "mode": "FUTURES_PAPER", "exchange": "BYBIT USDT PERPETUAL",
