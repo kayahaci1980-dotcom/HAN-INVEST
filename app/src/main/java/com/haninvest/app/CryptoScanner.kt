@@ -365,7 +365,7 @@ class CryptoScanner(private val context: Context) {
             card.addView(detailsButton)
             if (selectedTab == "ANALYSIS") {
                 val manualBuyButton = Button(context).apply {
-                    text = "Купить вручную • Bybit Spot"
+                    text = "Купить вручную • Bybit Futures PAPER"
                     textSize = 12f
                     buttonStyle(this, Color.rgb(20, 145, 90))
                     setOnClickListener {
@@ -375,7 +375,7 @@ class CryptoScanner(private val context: Context) {
                             var response: JSONObject? = null
                             var error: String? = null
                             try {
-                                val connection = URL("https://han-invest-api-test.onrender.com/api/v1/paper/buy").openConnection() as HttpURLConnection
+                                val connection = URL("https://han-invest-api-test.onrender.com/api/v1/futures/paper/manual-open").openConnection() as HttpURLConnection
                                 try {
                                     connection.requestMethod = "POST"
                                     connection.connectTimeout = 15000
@@ -383,7 +383,7 @@ class CryptoScanner(private val context: Context) {
                                     connection.doOutput = true
                                     connection.setRequestProperty("Content-Type", "application/json")
                                     connection.setRequestProperty("Accept", "application/json")
-                                    val body = JSONObject().put("exchange", "Bybit").put("symbol", symbol).toString()
+                                    val body = JSONObject().put("symbol", symbol.uppercase(Locale.US).removeSuffix("-USDT").let { if (it.endsWith("USDT")) it else it + "USDT" }).toString()
                                     connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                                     val code = connection.responseCode
                                     val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -398,9 +398,9 @@ class CryptoScanner(private val context: Context) {
                             }
                             Handler(Looper.getMainLooper()).post {
                                 if (response != null) {
-                                    serverPaperState = response
                                     serverPaperError = null
-                                    status.text = "Ручная виртуальная покупка $symbol через Bybit Spot выполнена."
+                                    status.text = "Ручная виртуальная покупка $symbol через Bybit Futures PAPER выполнена."
+                                    refreshPaperServer()
                                 } else {
                                     status.text = "Покупка не выполнена: " + (error ?: "неизвестная ошибка")
                                 }
