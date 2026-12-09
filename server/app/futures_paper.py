@@ -427,6 +427,59 @@ async def futures_paper_risk_check(request: RiskCheckRequest):
     }
 
 
+class ManualOpenRequest(BaseModel):
+    symbol: str = Field(min_length=5, max_length=30, pattern=r"^[A-Z0-9]+USDT$")
+
+
+@router.post("/api/v1/futures/paper/manual-open")
+async def futures_paper_manual_open(request: ManualOpenRequest):
+    """Open one virtual LONG using the same live market, risk and ledger checks as auto-entry."""
+    import os
+    import asyncpg
+
+    symbol = request.symbol.strip().upper()
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise HTTPException(status_code=503, detail="Futures PAPER database is not configured.")
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    ssl = "require" if ".supabase.co" in database_url else None
+    connection = None
+    try:
+        connection = await asyncpg.connect(database_url, ssl=ssl, timeout=10)
+        account = await connection.fetchrow(
+            "select enabled from public.futures_paper_account where id = 1"
+        )
+        if account is None:
+            raise HTTPException(status_code=503, detail="Futures PAPER account is not initialized.")
+        if not account["enabled"]:
+            raise HTTPException(status_code=409, detail="PAPER-счёт выключен. Включите AUTO перед виртуальной покупкой.")
+        from app.futures_paper_worker import open_candidates_once
+        async with httpx.AsyncClient(
+            timeout=25.0, headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"}
+        ) as client:
+            result = await open_candidates_once(
+                connection, client, {"candidates": [{"symbol": symbol}]}
+            )
+        if result.get("opened", 0) < 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Позиция не открыта: символ не поддерживается Bybit Futures или не прошёл проверки риска, ликвидности, лимитов, стопа либо карантина. Проверьте журнал сервера.",
+            )
+        return {
+            "ok": True, "mode": "FUTURES_PAPER", "exchange": "BYBIT USDT PERPETUAL",
+            "symbol": symbol, "opened": result["opened"],
+            "real_orders_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except (ValueError, httpx.HTTPError, asyncpg.PostgresError) as exc:
+        raise HTTPException(status_code=503, detail="Не удалось открыть виртуальную Futures PAPER-позицию.") from exc
+    finally:
+        if connection is not None:
+            await connection.close()
+
+
 @router.get("/api/v1/futures/paper/state")
 async def futures_paper_state():
     """Read-only snapshot for the Android Futures PAPER dashboard."""
