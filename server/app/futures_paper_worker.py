@@ -134,13 +134,34 @@ async def open_candidates_once(
         return {"enabled": 0, "candidates": 0, "opened": 0}
 
     scan = scan_result if scan_result is not None else await scan_futures_paper(limit=500)
-    candidates = scan.get("candidates") or []
+    scanned = scan.get("candidates") or []
+    # The scanner includes WATCH rows for diagnostics. Only an explicit,
+    # positively eligible LONG may ever become a virtual PAPER position.
+    candidates = [
+        item for item in scanned
+        if item.get("eligible") is True and item.get("signal") == "LONG"
+    ]
+    rejected_reasons: dict[str, int] = {}
+    for item in scanned:
+        if item not in candidates:
+            reason = str(item.get("eligibility_reason") or "Not eligible LONG")
+            rejected_reasons[reason] = rejected_reasons.get(reason, 0) + 1
+    logger.info(
+        "Futures PAPER scan summary: scanned=%s eligible_LONG=%s watch_or_rejected=%s",
+        scan.get("scanned_pairs", len(scanned)), len(candidates),
+        len(scanned) - len(candidates),
+    )
+    if rejected_reasons:
+        logger.info("Futures PAPER rejection reasons: %s", rejected_reasons)
     if not candidates:
         logger.info(
-            "Futures PAPER no-entry: scan found 0 candidates; scanned_pairs=%s",
+            "Futures PAPER no-entry: no eligible LONG signals; scanned_pairs=%s",
             scan.get("scanned_pairs", 0),
         )
-        return {"enabled": 1, "candidates": 0, "opened": 0}
+        return {
+            "enabled": 1, "candidates": 0, "opened": 0,
+            "scanned": len(scanned), "rejected": len(scanned),
+        }
 
     instruments, tickers = await asyncio.gather(
         _bybit_json(client, "/v5/market/instruments-info",
@@ -301,7 +322,13 @@ async def open_candidates_once(
             """select enabled, initial_balance_usdt, cash_balance_usdt
                from public.futures_paper_account where id = 1"""
         )
-    return {"enabled": 1, "candidates": len(candidates), "opened": opened, "skipped": skipped}
+    logger.info("Futures PAPER entry cycle complete: eligible=%s opened=%s risk_or_market_skips=%s",
+                len(candidates), opened, len(skipped))
+    return {
+        "enabled": 1, "candidates": len(candidates), "opened": opened,
+        "scanned": len(scanned), "rejected": len(scanned) - len(candidates),
+        "skipped": skipped,
+    }
 
 
 async def monitor_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> dict[str, int]:
@@ -378,7 +405,10 @@ async def futures_paper_worker() -> None:
         pool = await asyncpg.create_pool(
             database_url, min_size=1, max_size=4, command_timeout=15, ssl=ssl
         )
-        logger.info("Futures PAPER worker connected; account remains DB-controlled")
+        logger.info(
+            "Futures PAPER WORKER STARTED and connected to Supabase; "
+            "auto-entry requires DB account enabled=true; REAL_ORDERS=false"
+        )
         async with httpx.AsyncClient(
             timeout=25.0,
             headers={"User-Agent": "HAN-INVEST-Futures-PAPER/1.0"},
