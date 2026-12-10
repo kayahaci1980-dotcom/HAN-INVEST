@@ -166,7 +166,7 @@ async def open_candidates_once(
     opened = 0
     skipped: dict[str, str] = {}
     for candidate in candidates:
-        if opened >= 20:
+        if opened >= 10:
             break
         symbol = str(candidate.get("symbol") or "").upper()
         spec = specs.get(symbol)
@@ -180,6 +180,7 @@ async def open_candidates_once(
             """select exists(
                  select 1 from public.futures_paper_trades
                  where exchange = 'BYBIT' and symbol = $1
+                   and event_type in ('OPEN', 'CLOSE')
                    and created_at > now() - ($2 * interval '1 hour')
                )""",
             symbol, COOLDOWN_HOURS,
@@ -248,7 +249,7 @@ async def open_candidates_once(
         exit_fee_at_stop = quantity * stop * FEE_RATE_PER_SIDE
         slippage_reserve = notional * Decimal("0.001")
         actual_risk = quantity * (entry - stop) + entry_fee + exit_fee_at_stop + slippage_reserve
-        if margin > Decimal("500") or actual_risk > Decimal("100"):
+        if margin > Decimal("1000") or actual_risk > Decimal("100"):
             continue
         if float(stop) >= float(entry) or float(target) <= float(entry):
             continue
