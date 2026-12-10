@@ -10,6 +10,8 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.View
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.widget.Button
 import android.widget.EditText
 import android.text.InputType
@@ -136,7 +138,34 @@ class CryptoScanner(private val context: Context) {
         val intervalRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(intervalRow)
         val candles = mutableListOf<BybitCandle>()
+        var zoomFactor = 1f
+        var panOffset = 0
+        var lastTouchX = 0f
         val chart = object : View(context) {
+            private val scaleDetector = ScaleGestureDetector(context,
+                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                        zoomFactor = (zoomFactor * detector.scaleFactor).coerceIn(1f, 6f)
+                        invalidate()
+                        return true
+                    }
+                })
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                scaleDetector.onTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> lastTouchX = event.x
+                    MotionEvent.ACTION_MOVE -> if (!scaleDetector.isInProgress && zoomFactor > 1f) {
+                        val visible = (candles.size / zoomFactor).toInt().coerceAtLeast(20)
+                        panOffset = (panOffset + ((event.x - lastTouchX) / dp(8).toFloat()).toInt())
+                            .coerceIn(0, (candles.size - visible).coerceAtLeast(0))
+                        lastTouchX = event.x
+                        invalidate()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> performClick()
+                }
+                return true
+            }
+            override fun performClick(): Boolean { super.performClick(); return true }
             private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.rgb(42, 51, 78); strokeWidth = dp(1).toFloat()
             }
@@ -162,13 +191,16 @@ class CryptoScanner(private val context: Context) {
                     canvas.drawText("Нет данных свечей", left + dp(12), height / 2f, textPaint)
                     return
                 }
-                val minPrice = candles.minOf { it.low }
-                val maxPrice = candles.maxOf { it.high }
+                val visibleCount = (candles.size / zoomFactor).toInt().coerceIn(20, candles.size)
+                val startIndex = (candles.size - visibleCount - panOffset).coerceIn(0, candles.size - visibleCount)
+                val visibleCandles = candles.subList(startIndex, startIndex + visibleCount)
+                val minPrice = visibleCandles.minOf { it.low }
+                val maxPrice = visibleCandles.maxOf { it.high }
                 val range = (maxPrice - minPrice).takeIf { it > 0.0 } ?: (maxPrice * 0.001).coerceAtLeast(0.00000001)
-                val maxVolume = candles.maxOf { it.volume }.coerceAtLeast(0.00000001)
-                val slot = (right - left) / candles.size
+                val maxVolume = visibleCandles.maxOf { it.volume }.coerceAtLeast(0.00000001)
+                val slot = (right - left) / visibleCandles.size
                 val bodyWidth = (slot * 0.66f).coerceAtLeast(dp(2).toFloat())
-                candles.forEachIndexed { index, candle ->
+                visibleCandles.forEachIndexed { index, candle ->
                     val x = left + slot * (index + 0.5f)
                     fun yFor(value: Double) = bottom - ((value - minPrice) / range).toFloat() * (bottom - top)
                     val rising = candle.close >= candle.open
