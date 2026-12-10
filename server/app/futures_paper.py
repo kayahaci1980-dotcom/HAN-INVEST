@@ -603,12 +603,16 @@ async def futures_paper_state():
                 "updated_at": account["updated_at"].isoformat() if account["updated_at"] else None,
             },
             "risk_policy": {
-                "max_margin_per_position_usdt": 500,
+                "max_margin_per_position_usdt": 1000,
                 "max_loss_per_position_usdt": 100,
-                "max_portfolio_risk_usdt": 500,
-                "max_portfolio_margin_usdt": 8000,
-                "max_positions": 20,
+                "max_portfolio_risk_usdt": 1000,
+                "max_portfolio_margin_usdt": 9500,
+                "max_positions": 10,
                 "max_leverage": 5,
+                "risk_per_trade_pct": 1,
+                "fee_rate_per_side": 0.00055,
+                "scan_interval_seconds": 900,
+                "price_check_interval_seconds": 30,
             },
             "open_positions": [
                 {
