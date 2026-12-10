@@ -246,7 +246,7 @@ class CryptoScanner(private val context: Context) {
                     if (!dialog.isShowing || requestSymbol != selectedSymbol || requestCategory != selectedCategory || interval != selectedInterval) return@post
                     candles.clear()
                     candles.addAll(loaded)
-                    priceLabel.text = if (error == null) "Последняя цена: $latest USDT • Свечей: ${loaded.size}"
+                    priceLabel.text = if (error == null) "Последняя цена: $latest • Свечей: ${loaded.size}"
                         else "Ошибка Bybit: $error"
                     chart.invalidate()
                 }
@@ -343,7 +343,7 @@ class CryptoScanner(private val context: Context) {
                         val row = rows.optJSONObject(i) ?: return@mapNotNull null
                         val pair = row.optString("symbol")
                         // Bybit /v5/market/tickers returns ticker fields, not quoteCoin.
-                        // Filter USDT pairs by symbol suffix instead of the absent quoteCoin.
+                        // Include every symbol returned for the selected Bybit market category.
                         if (pair.isNotBlank()) pair else null
                     }.sorted()
                     Handler(Looper.getMainLooper()).post {
