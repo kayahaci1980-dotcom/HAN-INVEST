@@ -197,7 +197,7 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                             "change_1h_pct": round((float(candles[0][4]) / float(candles[1][4]) - 1.0) * 100.0, 2) if len(candles) > 1 and float(candles[1][4]) > 0 else None,
                             "paper_only": True,
                             "position_opened": False,
-                            "cooldown_check": "PENDING_POSITION_LEDGER",
+                            "cooldown_check": "CHECKED_BEFORE_PAPER_ENTRY",
                         }
                     except (httpx.HTTPError, ValueError, TypeError, KeyError):
                         return None
@@ -219,9 +219,8 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "candidates": inspected,
                 "notice": (
-                    "Сканер только формирует кандидатов. Он не открывает позиции. "
-                    "Проверка повторной сделки за 12 часов будет включена после подключения "
-                    "постоянного журнала PAPER-позиций."
+                    "Сканер формирует кандидатов. Перед каждым PAPER-входом "
+                    "сервер проверяет запрет повторной сделки по журналу за 12 часов."
                 ),
                 "limit": limit,
             }
