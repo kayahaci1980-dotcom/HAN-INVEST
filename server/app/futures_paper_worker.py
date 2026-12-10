@@ -28,6 +28,9 @@ from app.futures_paper import (
 from app.futures_paper_ledger import evaluate_long_exit
 
 logger = logging.getLogger("han_invest.futures_paper_worker")
+# Render's default root logging level can hide INFO diagnostics. Keep this
+# worker's cycle and entry/exit records visible in Application Logs.
+logger.setLevel(logging.INFO)
 BYBIT_BASE = "https://api.bybit.com"
 MONITOR_INTERVAL_SECONDS = 30
 SCAN_INTERVAL_SECONDS = 900
@@ -405,7 +408,7 @@ async def futures_paper_worker() -> None:
         pool = await asyncpg.create_pool(
             database_url, min_size=1, max_size=4, command_timeout=15, ssl=ssl
         )
-        logger.info(
+        logger.warning(
             "Futures PAPER WORKER STARTED and connected to Supabase; "
             "auto-entry requires DB account enabled=true; REAL_ORDERS=false"
         )
