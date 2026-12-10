@@ -319,7 +319,7 @@ class CryptoScanner(private val context: Context) {
                     list.addView(item)
                     list.addView(View(context).apply { setBackgroundColor(Color.rgb(42, 51, 78)); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
                 }
-                status.text = if (symbols.isEmpty()) "Пары не загружены" else "Найдено: ${matches.size} • Всего USDT-пар: ${symbols.size}"
+                status.text = if (symbols.isEmpty()) "Пары не загружены" else "Найдено: ${matches.size} • Всего пар: ${symbols.size}"
             }
             query.addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -344,7 +344,7 @@ class CryptoScanner(private val context: Context) {
                         val pair = row.optString("symbol")
                         // Bybit /v5/market/tickers returns ticker fields, not quoteCoin.
                         // Filter USDT pairs by symbol suffix instead of the absent quoteCoin.
-                        if (pair.endsWith("USDT")) pair else null
+                        if (pair.isNotBlank()) pair else null
                     }.sorted()
                     Handler(Looper.getMainLooper()).post {
                         if (!searchDialog.isShowing) return@post
@@ -554,6 +554,7 @@ class CryptoScanner(private val context: Context) {
                 text = when (key) {
                     "HOME" -> "⌂\n$title"
                     "MARKET" -> "▥\n$title"
+                    "CHART" -> "⌁\n$title"
                     "ANALYSIS" -> "◎\n$title"
                     "PAPER" -> "▣\n$title"
                     else -> "◷\n$title"
@@ -812,7 +813,8 @@ class CryptoScanner(private val context: Context) {
         render = {
             tabs.removeAllViews()
             addTab("Главная", "HOME", purple)
-            addTab("Live Market Bybit", "MARKET", blue)
+            addTab("Live Market", "MARKET", blue)
+            addTab("График", "CHART", purple)
             addTab("Анализ", "ANALYSIS", blue)
             addTab("PAPER", "PAPER", Color.rgb(20, 145, 90))
             addTab("История", "HISTORY", purple)
@@ -820,6 +822,7 @@ class CryptoScanner(private val context: Context) {
             content.addView(label(
                 when (selectedTab) {
                     "MARKET" -> "LIVE MARKET BYBIT"
+                    "CHART" -> "ГРАФИК BYBIT — SPOT / FUTURES"
                     "ANALYSIS" -> "АНАЛИЗ — ТЕХНИЧЕСКИЕ ПОКАЗАТЕЛИ"
                     "PAPER" -> "PAPER TRADING — ВИРТУАЛЬНЫЙ СЧЁТ"
                     "HISTORY" -> "ИСТОРИЯ СДЕЛОК"
@@ -996,14 +999,40 @@ class CryptoScanner(private val context: Context) {
                     "Серверный режим: Bybit USDT Futures LONG PAPER. Реальные ордера не отправляются.",
                     11f, muted
                 ))
+            } else if (selectedTab == "CHART") {
+                content.addView(label("Отдельное окно графика Bybit", 14f, dark, true))
+                content.addView(label("Выберите пару из списка или откройте поиск. SPOT и FUTURES переключаются внутри графика. PAPER остаётся только Futures.", 12f, muted))
+                val choosePair = Button(context).apply {
+                    text = "⌕  ПОИСК И ВЫБОР ПАРЫ"
+                    buttonStyle(this, purple)
+                    setOnClickListener { showBybitChart("BTCUSDT") }
+                }
+                content.addView(choosePair, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10); bottomMargin = dp(10) })
+                content.addView(label("Популярные пары Bybit — нажмите для графика", 13f, dark, true))
+                if (liveMarketTickers.isEmpty()) content.addView(label("Загружаем список пар…", 12f, muted))
+                liveMarketTickers.take(80).forEach { ticker ->
+                    val pair = ticker.optString("symbol", "")
+                    if (pair.isBlank()) return@forEach
+                    val last = ticker.optString("lastPrice", "—")
+                    val move = (ticker.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0) * 100.0
+                    val item = TextView(context).apply {
+                        text = "$pair     $last     " + (if (move >= 0) "+" else "") + formatNumber(move, 2) + "%   ›"
+                        textSize = 13f
+                        setTextColor(dark)
+                        setPadding(dp(10), dp(13), dp(10), dp(13))
+                        setOnClickListener { showBybitChart(pair) }
+                    }
+                    content.addView(item)
+                    content.addView(View(context).apply { setBackgroundColor(Color.rgb(42, 51, 78)); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
+                }
             } else if (selectedTab == "MARKET") {
-                content.addView(label("BYBIT USDT FUTURES • LIVE MARKET DATA", 13f, dark, true))
+                content.addView(label("BYBIT FUTURES • LIVE MARKET DATA", 13f, dark, true))
                 content.addView(label("Реальные рыночные котировки Bybit. Обновление каждые 60 секунд.", 11f, muted))
                 if (liveMarketLoading && liveMarketTickers.isEmpty()) {
                     content.addView(label("Загружаем Live Market Bybit…", 13f, muted))
                 }
                 if (liveMarketTotalPairs > 0) {
-                    content.addView(label("Всего пар: $liveMarketTotalPairs USDT", 15f, dark, true))
+                    content.addView(label("Всего пар: $liveMarketTotalPairs", 15f, dark, true))
                     content.addView(label("Растут: $liveMarketRisingPairs", 13f, Color.rgb(20, 190, 115), true))
                     content.addView(label("Снижаются: $liveMarketFallingPairs", 13f, Color.rgb(235, 85, 85), true))
                 }
@@ -1029,9 +1058,9 @@ class CryptoScanner(private val context: Context) {
                     card.addView(label("$symbol • BYBIT FUTURES", 15f, dark, true))
                     card.setOnClickListener { showBybitChart(symbol) }
                     card.isClickable = true
-                    card.addView(label("Цена: " + formatNumber(price, 8) + " USDT", 13f, dark, true))
+                    card.addView(label("Цена: " + formatNumber(price, 8), 13f, dark, true))
                     card.addView(label("Изменение 24 ч.: " + (if (changePct >= 0) "+" else "") + formatNumber(changePct, 2) + "%", 12f, if (changePct >= 0) Color.rgb(20, 190, 115) else Color.rgb(235, 85, 85), true))
-                    card.addView(label("Оборот 24 ч.: " + formatNumber(turnover, 0) + " USDT", 11f, muted))
+                    card.addView(label("Оборот 24 ч.: " + formatNumber(turnover, 0), 11f, muted))
                     card.addView(label("Макс.: " + formatNumber(high, 8) + "  •  Мин.: " + formatNumber(low, 8), 11f, muted))
                     content.addView(card)
                     content.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(1, dp(7)) })
@@ -1323,10 +1352,10 @@ class CryptoScanner(private val context: Context) {
                         }
                         if (json.optInt("retCode", -1) != 0) throw Exception(json.optString("retMsg", "Bybit API error"))
                         val list = json.optJSONObject("result")?.optJSONArray("list") ?: JSONArray()
-                        val allUsdtPairs = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-                            .filter { it.optString("symbol").endsWith("USDT") }
-                        totalPairs = allUsdtPairs.size
-                        allUsdtPairs.forEach { ticker ->
+                        val allPairs = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                            .filter { it.optString("symbol").isNotBlank() }
+                        totalPairs = allPairs.size
+                        allPairs.forEach { ticker ->
                             val change = ticker.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0
                             when {
                                 change > 0.0 -> risingPairs++
@@ -1334,9 +1363,8 @@ class CryptoScanner(private val context: Context) {
                                 else -> unchangedPairs++
                             }
                         }
-                        // Live Market must display every available Bybit USDT
-                        // linear perpetual ticker, not just the top 100 by turnover.
-                        rows = allUsdtPairs
+                        // Live Market displays every available Bybit linear ticker, including non-USDT pairs.
+                        rows = allPairs
                             .sortedByDescending { it.optString("turnover24h", "0").toDoubleOrNull() ?: 0.0 }
                     } catch (e: Exception) {
                         error = e.message ?: "Ошибка соединения с Bybit"
