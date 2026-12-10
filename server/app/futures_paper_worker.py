@@ -33,7 +33,7 @@ logger = logging.getLogger("han_invest.futures_paper_worker")
 logger.setLevel(logging.INFO)
 BYBIT_BASE = "https://api.bybit.com"
 MONITOR_INTERVAL_SECONDS = 30
-SCAN_INTERVAL_SECONDS = 900
+SCAN_INTERVAL_SECONDS = 90
 FEE_RATE_PER_SIDE = Decimal("0.00055")
 COOLDOWN_HOURS = 12
 
