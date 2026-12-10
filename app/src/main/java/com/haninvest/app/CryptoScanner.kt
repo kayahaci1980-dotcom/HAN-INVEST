@@ -155,7 +155,7 @@ class CryptoScanner(private val context: Context) {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> lastTouchX = event.x
                     MotionEvent.ACTION_MOVE -> if (!scaleDetector.isInProgress && zoomFactor > 1f) {
-                        val visible = (candles.size / zoomFactor).toInt().coerceAtLeast(20)
+                        val visible = (candles.size / zoomFactor).toInt().coerceIn(1, candles.size.coerceAtLeast(1))
                         panOffset = (panOffset + ((event.x - lastTouchX) / dp(8).toFloat()).toInt())
                             .coerceIn(0, (candles.size - visible).coerceAtLeast(0))
                         lastTouchX = event.x
@@ -191,7 +191,7 @@ class CryptoScanner(private val context: Context) {
                     canvas.drawText("Нет данных свечей", left + dp(12), height / 2f, textPaint)
                     return
                 }
-                val visibleCount = (candles.size / zoomFactor).toInt().coerceIn(20, candles.size)
+                val visibleCount = (candles.size / zoomFactor).toInt().coerceIn(1, candles.size)
                 val startIndex = (candles.size - visibleCount - panOffset).coerceIn(0, candles.size - visibleCount)
                 val visibleCandles = candles.subList(startIndex, startIndex + visibleCount)
                 val minPrice = visibleCandles.minOf { it.low }
@@ -335,11 +335,13 @@ class CryptoScanner(private val context: Context) {
         }
         spotButton.setOnClickListener {
             selectedCategory = "spot"
+            lastPrice = 0.0
             updateMarketButtons()
             loadCandles(selectedInterval)
         }
         futuresButton.setOnClickListener {
             selectedCategory = "linear"
+            lastPrice = 0.0
             updateMarketButtons()
             loadCandles(selectedInterval)
         }
@@ -386,6 +388,7 @@ class CryptoScanner(private val context: Context) {
                         setPadding(dp(12), dp(12), dp(12), dp(12))
                         setOnClickListener {
                             selectedSymbol = pair
+                            lastPrice = 0.0
                             title.text = "$selectedSymbol • BYBIT ${if (selectedCategory == "spot") "SPOT" else "FUTURES"}"
                             searchDialog.dismiss()
                             loadCandles(selectedInterval)
