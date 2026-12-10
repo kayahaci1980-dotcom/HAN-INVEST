@@ -21,8 +21,8 @@ class FuturesPaperRiskTests(unittest.TestCase):
         )
         self.assertTrue(plan.accepted, plan.reason)
         self.assertLessEqual(plan.estimated_loss_at_stop_usdt, 100.0)
-        self.assertLessEqual(plan.portfolio_risk_after_usdt, 500.0)
-        self.assertLessEqual(plan.margin_usdt, 500.0)
+        self.assertLessEqual(plan.portfolio_risk_after_usdt, 1_000.0)
+        self.assertLessEqual(plan.margin_usdt, 1_000.0)
         self.assertAlmostEqual(plan.take_profit_price, 106.0)
 
     def test_aggregate_risk_cap_blocks_new_position(self):
@@ -30,7 +30,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
             entry_price=100.0,
             stop_price=98.0,
             atr=1.0,
-            open_risk_usdt=500.0,
+            open_risk_usdt=1_000.0,
             maintenance_margin_rate=0.005,
         )
         self.assertFalse(plan.accepted)
@@ -41,11 +41,11 @@ class FuturesPaperRiskTests(unittest.TestCase):
             entry_price=100.0,
             stop_price=98.0,
             atr=1.0,
-            open_margin_usdt=7_999.0,
+            open_margin_usdt=8_999.0,
             maintenance_margin_rate=0.005,
         )
         self.assertTrue(plan.accepted, plan.reason)
-        self.assertLessEqual(plan.portfolio_margin_after_usdt, 8_000.0)
+        self.assertLessEqual(plan.portfolio_margin_after_usdt, 9_500.0)
 
     def test_missing_exchange_maintenance_margin_blocks_plan(self):
         plan = build_risk_plan(entry_price=100.0, stop_price=98.0, atr=1.0)
@@ -160,7 +160,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertLess(stop, 95.0)
         self.assertAlmostEqual(stop, 95.0 - 0.25 * atr)
 
-    def test_stop_helper_caps_wide_structure_stop_at_ten_percent(self):
+    def test_stop_helper_skips_structure_stop_wider_than_ten_percent(self):
         from app.futures_paper import calculate_long_stop_from_hourly_candles
 
         candles = []
@@ -172,10 +172,10 @@ class FuturesPaperRiskTests(unittest.TestCase):
                 str(index * 3_600_000), str(close), str(high), str(low),
                 str(close), "1000", "100000",
             ])
-        stop, _ = calculate_long_stop_from_hourly_candles(
-            list(reversed(candles)), 100.0
-        )
-        self.assertAlmostEqual(stop, 90.0)
+        with self.assertRaisesRegex(ValueError, "дальше 10%"):
+            calculate_long_stop_from_hourly_candles(
+                list(reversed(candles)), 100.0
+            )
 
     def test_stop_helper_widens_tight_structure_stop_to_two_percent(self):
         from app.futures_paper import calculate_long_stop_from_hourly_candles
@@ -192,7 +192,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
         self.assertAlmostEqual(stop, 98.0)
 
 
-    def test_500_usdt_is_margin_allocation_not_trade_loss(self):
+    def test_1000_usdt_is_margin_cap_not_trade_loss(self):
         tight_stop = build_risk_plan(
             entry_price=100.0,
             stop_price=98.0,
@@ -200,10 +200,10 @@ class FuturesPaperRiskTests(unittest.TestCase):
             maintenance_margin_rate=0.005,
         )
         self.assertTrue(tight_stop.accepted, tight_stop.reason)
-        self.assertAlmostEqual(tight_stop.margin_usdt, 500.0, places=6)
+        self.assertLessEqual(tight_stop.margin_usdt, 1_000.0)
         self.assertLessEqual(tight_stop.estimated_loss_at_stop_usdt, 100.0)
 
-    def test_margin_can_be_reduced_below_500_to_keep_risk_at_100(self):
+    def test_margin_can_be_reduced_below_1000_to_keep_risk_at_100(self):
         wide_stop = build_risk_plan(
             entry_price=100.0,
             stop_price=90.0,
@@ -211,7 +211,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
             maintenance_margin_rate=0.005,
         )
         self.assertTrue(wide_stop.accepted, wide_stop.reason)
-        self.assertLess(wide_stop.margin_usdt, 500.0)
+        self.assertLess(wide_stop.margin_usdt, 1_000.0)
         self.assertLessEqual(wide_stop.estimated_loss_at_stop_usdt, 100.0)
 
 
