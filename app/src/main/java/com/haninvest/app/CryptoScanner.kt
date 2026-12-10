@@ -225,9 +225,48 @@ class CryptoScanner(private val context: Context) {
         }
         root.addView(chart)
         var selectedInterval = "5"
+        var lastPrice = 0.0
+        val liveHandler = Handler(Looper.getMainLooper())
+        val liveTask = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing) return
+                val pair = selectedSymbol
+                val category = selectedCategory
+                Thread {
+                    var price = 0.0
+                    try {
+                        val url = URL("https://api.bybit.com/v5/market/tickers?category=" + category + "&symbol=" + pair)
+                        val connection = url.openConnection() as HttpURLConnection
+                        val json = try {
+                            connection.connectTimeout = 5000
+                            connection.readTimeout = 5000
+                            connection.setRequestProperty("Cache-Control", "no-cache")
+                            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                        } finally { connection.disconnect() }
+                        if (json.optInt("retCode", -1) == 0) {
+                            val items = json.optJSONObject("result")?.optJSONArray("list")
+                            price = items?.optJSONObject(0)?.optString("lastPrice")?.toDoubleOrNull() ?: 0.0
+                        }
+                    } catch (_: Exception) {}
+                    if (price > 0.0) Handler(Looper.getMainLooper()).post {
+                        if (!dialog.isShowing || pair != selectedSymbol || category != selectedCategory) return@post
+                        lastPrice = price
+                        if (candles.isNotEmpty()) {
+                            val last = candles.last()
+                            candles[candles.lastIndex] = last.copy(high = maxOf(last.high, price), low = minOf(last.low, price), close = price)
+                            priceLabel.text = "LIVE • " + formatNumber(price, 8) + " • Bybit"
+                            chart.invalidate()
+                        }
+                    }
+                }.start()
+                liveHandler.postDelayed(this, 2000L)
+            }
+        }
 
         fun loadCandles(interval: String) {
             selectedInterval = interval
+            zoomFactor = 1f
+            panOffset = 0
             candles.clear()
             chart.invalidate()
             priceLabel.text = "Загрузка свечей Bybit…"
@@ -278,8 +317,12 @@ class CryptoScanner(private val context: Context) {
                     if (!dialog.isShowing || requestSymbol != selectedSymbol || requestCategory != selectedCategory || interval != selectedInterval) return@post
                     candles.clear()
                     candles.addAll(loaded)
-                    priceLabel.text = if (error == null) "Последняя цена: $latest • Свечей: ${loaded.size}"
-                        else "Ошибка Bybit: $error"
+                    if (lastPrice > 0.0 && candles.isNotEmpty()) {
+                        val last = candles.last()
+                        candles[candles.lastIndex] = last.copy(high = maxOf(last.high, lastPrice), low = minOf(last.low, lastPrice), close = lastPrice)
+                    }
+                    priceLabel.text = if (error == null) "LIVE • " + formatNumber(lastPrice.takeIf { it > 0.0 } ?: loaded.lastOrNull()?.close ?: 0.0, 8) + " • Свечей: " + loaded.size
+                        else "Ошибка Bybit: " + error
                     chart.invalidate()
                 }
             }.start()
@@ -389,8 +432,10 @@ class CryptoScanner(private val context: Context) {
         }
 
         close.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { liveHandler.removeCallbacks(liveTask) }
         updateMarketButtons()
         loadCandles(selectedInterval)
+        liveHandler.postDelayed(liveTask, 1000L)
         dialog.setContentView(root)
         dialog.show()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
