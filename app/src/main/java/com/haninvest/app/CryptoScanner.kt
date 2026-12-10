@@ -99,12 +99,14 @@ class CryptoScanner(private val context: Context) {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setBackgroundColor(Color.rgb(8, 12, 30))
         }
+        var selectedSymbol = symbol.uppercase(Locale.US)
+        var selectedCategory = "linear"
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        header.addView(label("$symbol • BYBIT", 17f, dark, true),
-            LinearLayout.LayoutParams(0, -2, 1f))
+        val title = label("$selectedSymbol • BYBIT FUTURES", 17f, dark, true)
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         val close = TextView(context).apply {
             text = "✕"
             textSize = 24f
@@ -113,6 +115,20 @@ class CryptoScanner(private val context: Context) {
         }
         header.addView(close)
         root.addView(header)
+
+        val marketRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val spotButton = Button(context).apply { text = "SPOT"; textSize = 12f; minWidth = 0 }
+        val futuresButton = Button(context).apply { text = "FUTURES"; textSize = 12f; minWidth = 0 }
+        val searchButton = Button(context).apply { text = "⌕ Поиск пары"; textSize = 12f; minWidth = 0 }
+        marketRow.addView(spotButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
+        marketRow.addView(futuresButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
+        marketRow.addView(searchButton, LinearLayout.LayoutParams(0, dp(42), 1.3f))
+        root.addView(marketRow)
+
         val priceLabel = label("Загрузка свечей Bybit…", 13f, muted, true)
         root.addView(priceLabel)
         val intervals = listOf("1 мин" to "1", "5 мин" to "5", "30 мин" to "30",
@@ -177,6 +193,7 @@ class CryptoScanner(private val context: Context) {
         }
         root.addView(chart)
         var selectedInterval = "5"
+
         fun loadCandles(interval: String) {
             selectedInterval = interval
             candles.clear()
@@ -184,7 +201,7 @@ class CryptoScanner(private val context: Context) {
             priceLabel.text = "Загрузка свечей Bybit…"
             intervalRow.removeAllViews()
             intervals.forEach { (caption, value) ->
-                val b = Button(context).apply {
+                val button = Button(context).apply {
                     text = caption
                     textSize = 9f
                     minWidth = 0
@@ -193,14 +210,16 @@ class CryptoScanner(private val context: Context) {
                     layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(2) }
                     setOnClickListener { loadCandles(value) }
                 }
-                intervalRow.addView(b)
+                intervalRow.addView(button)
             }
+            val requestSymbol = selectedSymbol
+            val requestCategory = selectedCategory
             Thread {
                 var loaded = emptyList<BybitCandle>()
                 var latest = "—"
                 var error: String? = null
                 try {
-                    val url = URL("https://api.bybit.com/v5/market/kline?category=linear&symbol=$symbol&interval=$interval&limit=120")
+                    val url = URL("https://api.bybit.com/v5/market/kline?category=$requestCategory&symbol=$requestSymbol&interval=$interval&limit=120")
                     val connection = url.openConnection() as HttpURLConnection
                     val json = try {
                         connection.requestMethod = "GET"
@@ -224,7 +243,7 @@ class CryptoScanner(private val context: Context) {
                     latest = loaded.lastOrNull()?.let { formatNumber(it.close, 8) } ?: "—"
                 } catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
                 Handler(Looper.getMainLooper()).post {
-                    if (!dialog.isShowing) return@post
+                    if (!dialog.isShowing || requestSymbol != selectedSymbol || requestCategory != selectedCategory || interval != selectedInterval) return@post
                     candles.clear()
                     candles.addAll(loaded)
                     priceLabel.text = if (error == null) "Последняя цена: $latest USDT • Свечей: ${loaded.size}"
@@ -233,7 +252,110 @@ class CryptoScanner(private val context: Context) {
                 }
             }.start()
         }
+
+        fun updateMarketButtons() {
+            buttonStyle(spotButton, if (selectedCategory == "spot") blue else Color.rgb(28, 38, 69))
+            buttonStyle(futuresButton, if (selectedCategory == "linear") blue else Color.rgb(28, 38, 69))
+            title.text = "$selectedSymbol • BYBIT ${if (selectedCategory == "spot") "SPOT" else "FUTURES"}"
+        }
+        spotButton.setOnClickListener {
+            selectedCategory = "spot"
+            updateMarketButtons()
+            loadCandles(selectedInterval)
+        }
+        futuresButton.setOnClickListener {
+            selectedCategory = "linear"
+            updateMarketButtons()
+            loadCandles(selectedInterval)
+        }
+
+        searchButton.setOnClickListener {
+            val searchDialog = android.app.Dialog(context)
+            val searchRoot = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                setBackgroundColor(Color.rgb(13, 21, 45))
+            }
+            searchRoot.addView(label("Выбрать торговую пару • ${if (selectedCategory == "spot") "SPOT" else "FUTURES"}", 17f, dark, true))
+            val query = EditText(context).apply {
+                hint = "Поиск BTCUSDT, ETHUSDT…"
+                setHintTextColor(muted)
+                setTextColor(Color.WHITE)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                setSingleLine(true)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = rounded(Color.rgb(28, 38, 69), 10)
+            }
+            searchRoot.addView(query, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            val status = label("Загружаем пары Bybit…", 12f, muted)
+            searchRoot.addView(status)
+            val scroll = ScrollView(context)
+            val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            scroll.addView(list)
+            searchRoot.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            searchDialog.setContentView(searchRoot)
+            searchDialog.show()
+            searchDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+            searchDialog.window?.setLayout(-1, dp(620))
+
+            var symbols = emptyList<String>()
+            fun renderSymbols(filter: String) {
+                list.removeAllViews()
+                val matches = symbols.filter { it.contains(filter.trim().uppercase(Locale.US)) }.take(150)
+                matches.forEach { pair ->
+                    val item = TextView(context).apply {
+                        text = pair
+                        textSize = 15f
+                        setTextColor(dark)
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                        setOnClickListener {
+                            selectedSymbol = pair
+                            title.text = "$selectedSymbol • BYBIT ${if (selectedCategory == "spot") "SPOT" else "FUTURES"}"
+                            searchDialog.dismiss()
+                            loadCandles(selectedInterval)
+                        }
+                    }
+                    list.addView(item)
+                    list.addView(View(context).apply { setBackgroundColor(Color.rgb(42, 51, 78)); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
+                }
+                status.text = if (symbols.isEmpty()) "Пары не загружены" else "Найдено: ${matches.size} • Всего USDT-пар: ${symbols.size}"
+            }
+            query.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderSymbols(s?.toString().orEmpty()) }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+            val categoryForSearch = selectedCategory
+            Thread {
+                try {
+                    val url = URL("https://api.bybit.com/v5/market/tickers?category=$categoryForSearch")
+                    val connection = url.openConnection() as HttpURLConnection
+                    val json = try {
+                        connection.connectTimeout = 15000
+                        connection.readTimeout = 20000
+                        if (connection.responseCode !in 200..299) throw Exception("HTTP ${connection.responseCode}")
+                        JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    } finally { connection.disconnect() }
+                    if (json.optInt("retCode", -1) != 0) throw Exception(json.optString("retMsg", "Bybit API error"))
+                    val rows = json.optJSONObject("result")?.optJSONArray("list") ?: JSONArray()
+                    symbols = (0 until rows.length()).mapNotNull { i ->
+                        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                        val pair = row.optString("symbol")
+                        val quote = row.optString("quoteCoin")
+                        if (pair.endsWith("USDT") && quote == "USDT") pair else null
+                    }.sorted()
+                    Handler(Looper.getMainLooper()).post {
+                        if (!searchDialog.isShowing) return@post
+                        renderSymbols(query.text.toString())
+                    }
+                } catch (e: Exception) {
+                    Handler(Looper.getMainLooper()).post { if (searchDialog.isShowing) status.text = "Ошибка загрузки пар: ${e.message}" }
+                }
+            }.start()
+        }
+
         close.setOnClickListener { dialog.dismiss() }
+        updateMarketButtons()
         loadCandles(selectedInterval)
         dialog.setContentView(root)
         dialog.show()
