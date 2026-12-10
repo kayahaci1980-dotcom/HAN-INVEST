@@ -301,7 +301,8 @@ class CryptoScanner(private val context: Context) {
             var symbols = emptyList<String>()
             fun renderSymbols(filter: String) {
                 list.removeAllViews()
-                val matches = symbols.filter { it.contains(filter.trim().uppercase(Locale.US)) }.take(150)
+                val normalizedFilter = filter.uppercase(Locale.US).replace("/", "").replace("-", "").replace(" ", "")
+                val matches = symbols.filter { it.contains(normalizedFilter) }.take(150)
                 matches.forEach { pair ->
                     val item = TextView(context).apply {
                         text = pair
@@ -341,8 +342,9 @@ class CryptoScanner(private val context: Context) {
                     symbols = (0 until rows.length()).mapNotNull { i ->
                         val row = rows.optJSONObject(i) ?: return@mapNotNull null
                         val pair = row.optString("symbol")
-                        val quote = row.optString("quoteCoin")
-                        if (pair.endsWith("USDT") && quote == "USDT") pair else null
+                        // Bybit /v5/market/tickers returns ticker fields, not quoteCoin.
+                        // Filter USDT pairs by symbol suffix instead of the absent quoteCoin.
+                        if (pair.endsWith("USDT")) pair else null
                     }.sorted()
                     Handler(Looper.getMainLooper()).post {
                         if (!searchDialog.isShowing) return@post
