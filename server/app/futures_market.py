@@ -107,11 +107,22 @@ def evaluate_hot_volume(
         "growth_turnover_at_least_200k": growth_turnover >= MIN_GROWTH_TURNOVER,
         "price_move_between_0_and_25_pct": 0.0 <= price_change_pct <= 25.0,
     }
-    eligible = all(checks.values())
+    # Keep liquidity, an actual recent burst, a normal prior 48h baseline,
+    # and a bounded positive price move mandatory. Permit one of the two
+    # acceleration checks to miss narrowly: the configured entry score is 80,
+    # not an all-six-filters requirement.
+    mandatory = (
+        "previous_48h_was_normal",
+        "recent_burst_within_six_hours",
+        "growth_turnover_at_least_200k",
+        "price_move_between_0_and_25_pct",
+    )
+    score = round(100.0 * sum(1 for passed in checks.values() if passed) / len(checks))
+    eligible = all(checks[name] for name in mandatory) and score >= 80
     failed = [name for name, passed in checks.items() if not passed]
     return {
         "eligible": eligible,
-        "reason": "Hot-volume conditions passed" if eligible else "Failed: " + ", ".join(failed),
+        "reason": "Hot-volume score >= 80 and mandatory checks passed" if eligible else "Failed: " + ", ".join(failed),
         "hourly_turnover_baseline_usdt": round(baseline, 2),
         "five_hour_average_multiple": round(avg5_multiple, 2),
         "last_three_hour_multiples": [round(x, 2) for x in last3_multiples],
