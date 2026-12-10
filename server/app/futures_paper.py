@@ -19,15 +19,15 @@ BYBIT_BASE = "https://api.bybit.com"
 FEE_RATE_PER_SIDE = 0.00055
 DEFAULT_DEPOSIT = 10_000.0
 RISK_PER_TRADE_PCT = 0.01
-PORTFOLIO_RISK_CAP_PCT = 0.05
+PORTFOLIO_RISK_CAP_PCT = 0.10
 # Maximum isolated margin allocated to one virtual position (not max loss).
-MARGIN_PER_POSITION_CAP = 500.0
-PORTFOLIO_MARGIN_CAP_PCT = 0.80
-MAX_POSITIONS = 20
+MARGIN_PER_POSITION_CAP = 1_000.0
+PORTFOLIO_MARGIN_CAP_PCT = 0.95
+MAX_POSITIONS = 10
 MAX_LEVERAGE = 5
 MIN_STOP_PCT = 0.02
 MAX_STOP_PCT = 0.10
-SLIPPAGE_ROUND_TRIP_RESERVE = 0.001
+SLIPPAGE_ROUND_TRIP_RESERVE = 0.0
 _RISK_TIER_CACHE: dict[str, tuple[float, list[dict]]] = {}
 RISK_TIER_CACHE_SECONDS = 900
 
@@ -187,18 +187,18 @@ def build_risk_plan(
     if distance < MIN_STOP_PCT or distance > MAX_STOP_PCT:
         return reject("Стоп вне допустимого диапазона 2–10%", distance)
     if open_positions >= MAX_POSITIONS:
-        return reject("Достигнут лимит 20 открытых позиций", distance)
+        return reject("Достигнут лимит 10 открытых позиций", distance)
 
     portfolio_risk_cap = deposit_usdt * PORTFOLIO_RISK_CAP_PCT
     trade_risk_cap = deposit_usdt * RISK_PER_TRADE_PCT
     risk_budget = min(trade_risk_cap, portfolio_risk_cap - open_risk_usdt)
     if risk_budget <= 0:
-        return reject("Исчерпан общий лимит риска портфеля 5%", distance)
+        return reject("Исчерпан общий лимит риска портфеля 10%", distance)
 
     portfolio_margin_cap = deposit_usdt * PORTFOLIO_MARGIN_CAP_PCT
     margin_available = min(MARGIN_PER_POSITION_CAP, portfolio_margin_cap - open_margin_usdt)
     if margin_available <= 0:
-        return reject("Недостаточно свободной маржи: резерв 20% должен сохраняться", distance)
+        return reject("Недостаточно свободной маржи: резерв 5% должен сохраняться", distance)
 
     loss_cost_ratio = distance + (2.0 * fee_rate_per_side) + slippage_round_trip
     notional_by_risk = risk_budget / loss_cost_ratio
@@ -355,7 +355,9 @@ def calculate_long_stop_from_hourly_candles(
     if raw_stop <= 0:
         raise ValueError("Calculated structure stop is not positive")
     raw_distance = (entry_price - raw_stop) / entry_price
-    distance = min(MAX_STOP_PCT, max(MIN_STOP_PCT, raw_distance))
+    if raw_distance > MAX_STOP_PCT:
+        raise ValueError("Структурный стоп дальше 10%: сделка пропускается")
+    distance = max(MIN_STOP_PCT, raw_distance)
     stop_price = entry_price * (1.0 - distance)
     if stop_price <= 0 or not MIN_STOP_PCT <= (entry_price - stop_price) / entry_price <= MAX_STOP_PCT:
         raise ValueError("Unable to fit calculated stop to the allowed 2–10% range")
