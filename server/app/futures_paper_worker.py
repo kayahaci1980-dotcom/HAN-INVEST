@@ -315,7 +315,7 @@ async def open_candidates_once(
         exit_fee_at_stop = quantity * stop * FEE_RATE_PER_SIDE
         slippage_reserve = notional * Decimal("0.001")
         actual_risk = quantity * (entry - stop) + entry_fee + exit_fee_at_stop + slippage_reserve
-        if margin > Decimal("1000") or actual_risk > Decimal("100"):
+        if margin > Decimal("1000") or actual_risk > Decimal("1.00"):
             skipped[symbol] = (
                 f"Превышен лимит PAPER риска/маржи: margin={margin} risk={actual_risk}"
             )
