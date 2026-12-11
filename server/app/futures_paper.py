@@ -18,7 +18,7 @@ router = APIRouter()
 BYBIT_BASE = "https://api.bybit.com"
 FEE_RATE_PER_SIDE = 0.00055
 DEFAULT_DEPOSIT = 10_000.0
-RISK_PER_TRADE_PCT = 0.01
+MAX_LOSS_PER_POSITION_USDT = 1.0
 PORTFOLIO_RISK_CAP_PCT = 0.10
 # Maximum isolated margin allocated to one virtual position (not max loss).
 MARGIN_PER_POSITION_CAP = 1_000.0
@@ -190,7 +190,7 @@ def build_risk_plan(
         return reject("Достигнут лимит 10 открытых позиций", distance)
 
     portfolio_risk_cap = deposit_usdt * PORTFOLIO_RISK_CAP_PCT
-    trade_risk_cap = deposit_usdt * RISK_PER_TRADE_PCT
+    trade_risk_cap = MAX_LOSS_PER_POSITION_USDT
     risk_budget = min(trade_risk_cap, portfolio_risk_cap - open_risk_usdt)
     if risk_budget <= 0:
         return reject("Исчерпан общий лимит риска портфеля 10%", distance)
@@ -409,7 +409,7 @@ async def futures_paper_risk_check_bybit(request: BybitRiskCheckRequest):
         "risk_source": "LIVE_BYBIT_RISK_TIERS",
         "real_orders_enabled": False,
         "risk_policy": {
-            "per_trade_max_usdt": request.deposit_usdt * RISK_PER_TRADE_PCT,
+            "per_trade_max_usdt": MAX_LOSS_PER_POSITION_USDT,
             "portfolio_max_usdt": request.deposit_usdt * PORTFOLIO_RISK_CAP_PCT,
             "portfolio_margin_max_usdt": request.deposit_usdt * PORTFOLIO_MARGIN_CAP_PCT,
             "reserve_pct": 20,
