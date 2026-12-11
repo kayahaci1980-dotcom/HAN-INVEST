@@ -149,7 +149,7 @@ async def open_candidates_once(
         if item not in candidates:
             reason = str(item.get("eligibility_reason") or "Not eligible LONG")
             rejected_reasons[reason] = rejected_reasons.get(reason, 0) + 1
-    logger.info(
+    logger.warning(
         "Futures PAPER scan summary: scanned=%s eligible_LONG=%s watch_or_rejected=%s",
         scan.get("scanned_pairs", len(scanned)), len(candidates),
         len(scanned) - len(candidates),
@@ -424,7 +424,7 @@ async def futures_paper_worker() -> None:
                     try:
                         scan_result = await scan_futures_paper(limit=500)
                         result = await open_candidates_once(pool, client, scan_result)
-                        logger.info("Futures PAPER auto-entry: %s", result)
+                        logger.warning("Futures PAPER auto-entry: %s", result)
                     except asyncio.CancelledError:
                         raise
                     except Exception:
