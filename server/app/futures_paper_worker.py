@@ -422,7 +422,16 @@ async def futures_paper_worker() -> None:
                 if cycle_started - last_scan >= SCAN_INTERVAL_SECONDS:
                     last_scan = cycle_started
                     try:
+                        logger.warning("Futures PAPER cycle started: limit=500 interval=%ss", SCAN_INTERVAL_SECONDS)
+                        scan_started = time.monotonic()
                         scan_result = await scan_futures_paper(limit=500)
+                        scan_elapsed = round(time.monotonic() - scan_started, 2)
+                        logger.warning(
+                            "Futures PAPER market scan completed: scanned=%s candidates=%s elapsed_seconds=%s",
+                            scan_result.get("scanned_pairs"),
+                            scan_result.get("candidates_count"),
+                            scan_elapsed,
+                        )
                         result = await open_candidates_once(pool, client, scan_result)
                         logger.warning("Futures PAPER auto-entry: %s", result)
                     except asyncio.CancelledError:
