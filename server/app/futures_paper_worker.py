@@ -11,7 +11,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from typing import Any
 from uuid import UUID
 
@@ -48,12 +48,46 @@ def _database_url() -> str:
 async def _bybit_json(
     client: httpx.AsyncClient, path: str, params: dict[str, str]
 ) -> dict[str, Any]:
-    response = await client.get(f"{BYBIT_BASE}{path}", params=params)
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or payload.get("retCode") != 0:
-        raise ValueError("Bybit returned an invalid response")
-    return payload.get("result") or {}
+    """Fetch Bybit public data with bounded backoff on rate limits/transient errors."""
+    last_error: Exception | None = None
+    for attempt in range(4):
+        try:
+            response = await client.get(f"{BYBIT_BASE}{path}", params=params)
+            if response.status_code == 429 or response.status_code >= 500:
+                response.raise_for_status()
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Bybit returned an invalid response")
+            ret_code = payload.get("retCode")
+            if ret_code in (10006, 10016, 10018):
+                raise httpx.HTTPStatusError(
+                    f"Transient Bybit API error: {payload.get('retMsg', ret_code)}",
+                    request=response.request,
+                    response=response,
+                )
+            if ret_code != 0:
+                raise ValueError(str(payload.get("retMsg", "Bybit API error")))
+            return payload.get("result") or {}
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as exc:
+            last_error = exc
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            if isinstance(exc, httpx.HTTPStatusError) and status not in (429, 500, 502, 503, 504):
+                raise
+            if attempt < 3:
+                retry_after = None
+                if isinstance(exc, httpx.HTTPStatusError):
+                    retry_after = exc.response.headers.get("Retry-After")
+                try:
+                    delay = max(float(retry_after), 2.0 * (attempt + 1)) if retry_after else 2.0 * (attempt + 1)
+                except (TypeError, ValueError):
+                    delay = 2.0 * (attempt + 1)
+                logger.warning("Bybit temporary limit/error on %s; retry %s/3 in %.1fs",
+                               path, attempt + 1, delay)
+                await asyncio.sleep(min(delay, 15.0))
+    if last_error is not None:
+        raise last_error
+    raise httpx.HTTPError("Bybit request failed")
 
 
 async def _funding_for_position(
@@ -241,6 +275,8 @@ async def open_candidates_once(
             open_risk_usdt=float(portfolio["open_risk"]),
             open_margin_usdt=float(portfolio["open_margin"]),
             open_positions=int(portfolio["open_count"]),
+            # Reserve the same 0.1% round-trip slippage used by the ledger check.
+            slippage_round_trip=0.001,
             risk_tiers=tiers,
         )
         if not plan.accepted or plan.liquidation_check != "BYBIT_RISK_TIER_FORMULA":
@@ -260,7 +296,9 @@ async def open_candidates_once(
             target = Decimal(str(plan.take_profit_price))
             quantity = _floor_to_step(Decimal(str(plan.notional_usdt)) / entry, qty_step)
             if tick_size > 0:
-                stop = (stop / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
+                # For LONG, round the stop UP (closer to entry) so tick rounding
+                # never widens the planned loss. Keep take-profit rounded down.
+                stop = (stop / tick_size).to_integral_value(rounding=ROUND_UP) * tick_size
                 target = (target / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
         except (KeyError, ArithmeticError, ValueError) as exc:
             skipped[symbol] = "Некорректные параметры количества/цены: " + str(exc)
