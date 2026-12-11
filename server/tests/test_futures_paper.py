@@ -105,7 +105,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
             risk_tiers=[
                 {
                     "id": 1,
-                    "risk_limit_value": 100.0,
+                    "risk_limit_value": 10.0,
                     "maintenance_margin_rate": 0.01,
                     "max_leverage": 5.0,
                     "mm_deduction": 0.0,
