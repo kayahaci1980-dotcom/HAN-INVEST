@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter()
 BASE = "https://api.bybit.com"
-SCAN_TTL_SECONDS = 900
+SCAN_TTL_SECONDS = 90
 MAX_SCAN_PAIRS = 500
 MIN_TURNOVER_24H = 100_000.0
 MAX_TURNOVER_24H = 10_000_000.0
@@ -179,7 +179,7 @@ async def scan_futures_paper(limit: int = Query(500, ge=1, le=MAX_SCAN_PAIRS)):
                     eligible_tickers.append((ticker, turnover))
             selected = sorted(eligible_tickers, key=lambda pair: pair[1], reverse=True)[:limit]
 
-            semaphore = asyncio.Semaphore(6)
+            semaphore = asyncio.Semaphore(2)
 
             async def inspect(pair):
                 ticker, turnover = pair
