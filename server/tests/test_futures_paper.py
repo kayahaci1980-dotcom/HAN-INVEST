@@ -20,7 +20,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
             maintenance_margin_rate=0.005,
         )
         self.assertTrue(plan.accepted, plan.reason)
-        self.assertLessEqual(plan.estimated_loss_at_stop_usdt, 100.0)
+        self.assertLessEqual(plan.estimated_loss_at_stop_usdt, 1.0)
         self.assertLessEqual(plan.portfolio_risk_after_usdt, 1_000.0)
         self.assertLessEqual(plan.margin_usdt, 1_000.0)
         self.assertAlmostEqual(plan.take_profit_price, 106.0)
@@ -89,10 +89,10 @@ class FuturesPaperRiskTests(unittest.TestCase):
             ],
         )
         self.assertTrue(plan.accepted, plan.reason)
-        self.assertEqual(plan.risk_tier_id, 2)
-        self.assertEqual(plan.leverage, 3)
-        self.assertEqual(plan.maintenance_margin_rate, 0.02)
-        self.assertEqual(plan.maintenance_margin_deduction_usdt, 10.0)
+        self.assertEqual(plan.risk_tier_id, 1)
+        self.assertEqual(plan.leverage, 5)
+        self.assertEqual(plan.maintenance_margin_rate, 0.01)
+        self.assertEqual(plan.maintenance_margin_deduction_usdt, 0.0)
         self.assertEqual(plan.liquidation_check, "BYBIT_RISK_TIER_FORMULA")
         self.assertLess(plan.estimated_liquidation_price, 97.5)
 
@@ -201,9 +201,9 @@ class FuturesPaperRiskTests(unittest.TestCase):
         )
         self.assertTrue(tight_stop.accepted, tight_stop.reason)
         self.assertLessEqual(tight_stop.margin_usdt, 1_000.0)
-        self.assertLessEqual(tight_stop.estimated_loss_at_stop_usdt, 100.0)
+        self.assertLessEqual(tight_stop.estimated_loss_at_stop_usdt, 1.0)
 
-    def test_margin_can_be_reduced_below_1000_to_keep_risk_at_100(self):
+    def test_margin_is_sized_to_keep_loss_at_or_below_one_usdt(self):
         wide_stop = build_risk_plan(
             entry_price=100.0,
             stop_price=90.0,
@@ -212,7 +212,7 @@ class FuturesPaperRiskTests(unittest.TestCase):
         )
         self.assertTrue(wide_stop.accepted, wide_stop.reason)
         self.assertLess(wide_stop.margin_usdt, 1_000.0)
-        self.assertLessEqual(wide_stop.estimated_loss_at_stop_usdt, 100.0)
+        self.assertLessEqual(wide_stop.estimated_loss_at_stop_usdt, 1.0)
 
 
 if __name__ == "__main__":
