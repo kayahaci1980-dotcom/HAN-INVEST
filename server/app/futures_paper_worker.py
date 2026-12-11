@@ -262,11 +262,15 @@ async def open_candidates_once(
             if tick_size > 0:
                 stop = (stop / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
                 target = (target / tick_size).to_integral_value(rounding=ROUND_DOWN) * tick_size
-        except (KeyError, ArithmeticError, ValueError):
+        except (KeyError, ArithmeticError, ValueError) as exc:
+            skipped[symbol] = "Некорректные параметры количества/цены: " + str(exc)
             continue
         notional = quantity * entry
         if quantity < min_qty or notional < min_notional or quantity <= 0:
-            skipped[symbol] = "Размер виртуальной позиции ниже минимальных требований Bybit."
+            skipped[symbol] = (
+                f"Размер ниже минимума Bybit: qty={quantity} min_qty={min_qty} "
+                f"notional={notional} min_notional={min_notional}"
+            )
             continue
         margin = notional / Decimal(plan.leverage)
         entry_fee = notional * FEE_RATE_PER_SIDE
@@ -274,12 +278,19 @@ async def open_candidates_once(
         slippage_reserve = notional * Decimal("0.001")
         actual_risk = quantity * (entry - stop) + entry_fee + exit_fee_at_stop + slippage_reserve
         if margin > Decimal("1000") or actual_risk > Decimal("100"):
+            skipped[symbol] = (
+                f"Превышен лимит PAPER риска/маржи: margin={margin} risk={actual_risk}"
+            )
             continue
         if float(stop) >= float(entry) or float(target) <= float(entry):
+            skipped[symbol] = (
+                f"Некорректные уровни: entry={entry} stop={stop} target={target}"
+            )
             continue
 
         tier = next((item for item in tiers if int(item["id"]) == plan.risk_tier_id), None)
         if not tier:
+            skipped[symbol] = f"Не найден уровень риска Bybit id={plan.risk_tier_id}"
             continue
         try:
             liquidation = calculate_isolated_long_liquidation_price(
@@ -290,16 +301,21 @@ async def open_candidates_once(
                 mm_deduction=float(tier["mm_deduction"]),
                 fee_rate_per_side=float(FEE_RATE_PER_SIDE),
             )
-        except ValueError:
+        except ValueError as exc:
+            skipped[symbol] = "Ошибка расчёта ликвидации: " + str(exc)
             continue
         if liquidation >= float(stop) - 0.5 * atr14:
-            logger.info("Skip %s: liquidation buffer check failed", symbol)
-            skipped[symbol] = "Недостаточный буфер между стопом и расчётной ликвидацией."
+            skipped[symbol] = (
+                f"Недостаточный буфер ликвидации: liquidation={liquidation} "
+                f"stop={stop} atr14={atr14}"
+            )
             continue
 
         if float(account["cash_balance_usdt"]) < float(margin + entry_fee):
-            logger.info("Skip %s: insufficient PAPER cash", symbol)
-            skipped[symbol] = "Недостаточно свободного PAPER-баланса."
+            skipped[symbol] = (
+                f"Недостаточно PAPER-баланса: cash={account['cash_balance_usdt']} "
+                f"required={margin + entry_fee}"
+            )
             continue
 
         try:
